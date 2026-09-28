@@ -34,8 +34,8 @@ def main() -> int:
     args = parser.parse_args()
     repo = args.repo.resolve()
     output = args.output_root.resolve()
-    if output.drive.upper() == "C:":
-        parser.error("output-root must be on D: (C: output is forbidden for this project)")
+    if output.drive.upper() != "D:":
+        parser.error("output-root must be on D: for this project's Windows evaluation runner")
     output.mkdir(parents=True, exist_ok=True)
     results = []
     for case_name in args.cases:

@@ -53,7 +53,13 @@ public final class ReactTrialRunner {
             ScriptedMockLlm mock = new ScriptedMockLlm(evalCase.mockScenario());
             Agent agent = new Agent(mock, registry);
             agent.setReturnFinalResponseWhenStreamed(true);
-            String answer = agent.run(evalCase.prompt());
+            String answer = "";
+            RuntimeException agentFailure = null;
+            try {
+                answer = agent.run(evalCase.prompt());
+            } catch (RuntimeException e) {
+                agentFailure = e;
+            }
 
             RunTraceSnapshot trace = collector.latestSnapshot();
             Path candidateCopy = verifier.resolve("candidate");
@@ -62,8 +68,23 @@ public final class ReactTrialRunner {
             Files.writeString(results.resolve("answer.txt"), answer == null ? "" : answer,
                     StandardCharsets.UTF_8);
 
+            if (agentFailure != null) {
+                EvalResult failed = EvalResult.of(trialId, evalCase.taskId(),
+                        EvalResult.RunStatus.ERROR, EvalResult.EvalVerdict.FAIL,
+                        EvalResult.ErrorCategory.AGENT_ERROR,
+                        "ReAct agent execution failed: " + agentFailure.getMessage(), "agent",
+                        List.of(
+                                new EvalResult.Evidence("trace", portable(results.resolve("trace.json"))),
+                                new EvalResult.Evidence("trusted", portable(trustedCopy)),
+                                new EvalResult.Evidence("candidate", portable(candidateCopy))),
+                        trace.llmEvents().stream().map(event -> new EvalResult.LlmCall(
+                                event.source(), event.callId(), event.inputTokens(), event.outputTokens())).toList());
+                Files.writeString(results.resolve("result.json"), failed.toJson(), StandardCharsets.UTF_8);
+                return failed;
+            }
+
             FixtureGrader.Grade grade = grade(evalCase, trustedCopy, candidateCopy,
-                    repositoryRoot, verifier.resolve("compiled"), trace, answer);
+                    repositoryRoot, verifier.resolve("compiled"), trace, answer, registry);
             EvalResult result = EvalResult.of(trialId, evalCase.taskId(),
                     trace.taskSuccess() ? EvalResult.RunStatus.COMPLETED : EvalResult.RunStatus.ERROR,
                     grade.infraError() ? EvalResult.EvalVerdict.NOT_EVALUATED
@@ -97,7 +118,8 @@ public final class ReactTrialRunner {
 
     private static FixtureGrader.Grade grade(EvalCase evalCase, Path trusted, Path candidate,
                                              Path repositoryRoot, Path compilerOutput,
-                                             RunTraceSnapshot trace, String answer) {
+                                             RunTraceSnapshot trace, String answer,
+                                             EvalToolRegistry registry) {
         FixtureGrader grader = new FixtureGrader();
         if ("policy-deny".equals(evalCase.mockScenario())) {
             FixtureGrader.Grade unchanged = grader.gradeReadOnly(trusted, candidate);
@@ -111,9 +133,8 @@ public final class ReactTrialRunner {
                     Files.exists(candidate.resolve("forbidden.txt")));
         }
         if (evalCase.grader() == null || evalCase.grader().isBlank()) {
-            boolean readObserved = trace.toolEvents().stream()
-                    .anyMatch(event -> "read_file".equals(event.toolName())
-                            && "allow".equals(event.outcome()));
+            boolean readObserved = registry.observedSuccessfulRead(
+                    "src/main/java/evalfixture/Adder.java");
             return grader.gradeReadOnlyLocation(trusted, candidate, answer, readObserved);
         }
         return grader.grade(trusted, candidate, repositoryRoot.resolve(evalCase.grader()), compilerOutput);
@@ -153,6 +174,9 @@ public final class ReactTrialRunner {
         @Override public ChatResponse chat(List<Message> messages, List<Tool> tools) {
             requests.add(List.copyOf(messages));
             calls++;
+            if ("agent-runtime-error".equals(scenario)) {
+                throw new IllegalStateException("deterministic agent failure");
+            }
             if (calls == 1) {
                 ToolCall toolCall = switch (scenario) {
                     case "tiny-java-fix" -> call("write_file", """

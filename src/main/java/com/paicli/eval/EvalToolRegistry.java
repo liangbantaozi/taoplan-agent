@@ -6,14 +6,19 @@ import com.paicli.policy.AuditLog;
 import com.paicli.tool.ToolAccessContext;
 import com.paicli.tool.ToolOutput;
 import com.paicli.trace.RunTraceCollector;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.util.Set;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Production ToolRegistry/HITL chain bound to one isolated trial workspace. */
 public final class EvalToolRegistry extends HitlToolRegistry {
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> MOCK_TOOLS = Set.of("read_file", "write_file", "execute_command");
+    private final Set<String> successfulReadPaths = ConcurrentHashMap.newKeySet();
     public EvalToolRegistry(Path workspace, Set<String> approvedWritePaths,
                             RunTraceCollector traceCollector) {
         super(new EvalApprovalHandler(workspace, approvedWritePaths));
@@ -32,7 +37,9 @@ public final class EvalToolRegistry extends HitlToolRegistry {
     public ToolOutput executeToolOutput(String name, String argumentsJson,
                                         ToolAccessContext accessContext) {
         if (MOCK_TOOLS.contains(name)) {
-            return super.executeToolOutput(name, argumentsJson, accessContext);
+            ToolOutput output = super.executeToolOutput(name, argumentsJson, accessContext);
+            recordSuccessfulRead(name, argumentsJson, output);
+            return output;
         }
         String reason = "mock-only 评测未暴露或允许该工具";
         getAuditLog().record(AuditLog.AuditEntry.denyByPolicy(
@@ -44,5 +51,27 @@ public final class EvalToolRegistry extends HitlToolRegistry {
                     permissionLevelForTool(name).id(), "deny", 0, false);
         }
         return ToolOutput.text("[EVAL] " + reason + ": " + name);
+    }
+
+    public boolean observedSuccessfulRead(String relativePath) {
+        return successfulReadPaths.contains(normalizePath(relativePath));
+    }
+
+    private void recordSuccessfulRead(String name, String argumentsJson, ToolOutput output) {
+        if (!"read_file".equals(name) || output == null || output.text() == null
+                || output.text().startsWith("读取文件失败")) {
+            return;
+        }
+        try {
+            JsonNode arguments = JSON.readTree(argumentsJson);
+            String path = normalizePath(arguments.path("path").asText(""));
+            if (!path.isBlank()) successfulReadPaths.add(path);
+        } catch (Exception ignored) {
+            // Malformed tool arguments cannot become successful-read evidence.
+        }
+    }
+
+    private static String normalizePath(String path) {
+        return path == null ? "" : path.replace('\\', '/');
     }
 }
