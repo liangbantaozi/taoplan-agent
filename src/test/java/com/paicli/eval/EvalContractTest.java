@@ -25,7 +25,8 @@ class EvalContractTest {
 
         JsonNode json = JSON.readTree(result.toJson());
 
-        assertEquals("1.0", json.path("schemaVersion").asText());
+        assertEquals("2.0", json.path("schemaVersion").asText());
+        assertEquals("react", json.path("mode").asText());
         assertEquals("error", json.path("runStatus").asText());
         assertEquals("pass", json.path("evalVerdict").asText());
         assertEquals("agent_error", json.path("errorCategory").asText());

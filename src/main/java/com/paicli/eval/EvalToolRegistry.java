@@ -19,9 +19,16 @@ public final class EvalToolRegistry extends HitlToolRegistry {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> MOCK_TOOLS = Set.of("read_file", "write_file", "execute_command");
     private final Set<String> successfulReadPaths = ConcurrentHashMap.newKeySet();
+    private final EvalBudget budget;
     public EvalToolRegistry(Path workspace, Set<String> approvedWritePaths,
                             RunTraceCollector traceCollector) {
+        this(workspace, approvedWritePaths, traceCollector, EvalBudget.defaults());
+    }
+
+    public EvalToolRegistry(Path workspace, Set<String> approvedWritePaths,
+                            RunTraceCollector traceCollector, EvalBudget budget) {
         super(new EvalApprovalHandler(workspace, approvedWritePaths));
+        this.budget = budget;
         setProjectPath(workspace.toAbsolutePath().normalize().toString());
         setTraceCollector(traceCollector);
     }
@@ -36,6 +43,14 @@ public final class EvalToolRegistry extends HitlToolRegistry {
     @Override
     public ToolOutput executeToolOutput(String name, String argumentsJson,
                                         ToolAccessContext accessContext) {
+        if (!budget.reserveToolCall()) {
+            String reason = "evaluation budget exhausted: " + budget.exhaustedReason();
+            if (getTraceCollector() != null) {
+                getTraceCollector().recordToolEvent(name, accessContext == null ? null : accessContext.roleName(),
+                        permissionLevelForTool(name).id(), "skip", 0, false);
+            }
+            return ToolOutput.text("[EVAL_BUDGET] " + reason);
+        }
         if (MOCK_TOOLS.contains(name)) {
             ToolOutput output = super.executeToolOutput(name, argumentsJson, accessContext);
             recordSuccessfulRead(name, argumentsJson, output);

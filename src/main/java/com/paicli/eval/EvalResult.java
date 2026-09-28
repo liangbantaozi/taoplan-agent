@@ -14,6 +14,7 @@ public record EvalResult(
         String schemaVersion,
         String trialId,
         String taskId,
+        String mode,
         RunStatus runStatus,
         EvalVerdict evalVerdict,
         ErrorCategory errorCategory,
@@ -22,7 +23,7 @@ public record EvalResult(
         List<Evidence> evidence,
         List<LlmCall> llmCalls
 ) {
-    public static final String SCHEMA_VERSION = "1.0";
+    public static final String SCHEMA_VERSION = "2.0";
     private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
     private static final Pattern BEARER = Pattern.compile("(?i)bearer\\s+[a-z0-9._~+/-]+=*");
     private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
@@ -32,6 +33,7 @@ public record EvalResult(
         schemaVersion = requireText(schemaVersion, "schemaVersion");
         trialId = requireText(trialId, "trialId");
         taskId = requireText(taskId, "taskId");
+        mode = requireText(mode, "mode");
         runStatus = Objects.requireNonNull(runStatus, "runStatus");
         evalVerdict = Objects.requireNonNull(evalVerdict, "evalVerdict");
         evidence = List.copyOf(evidence == null ? List.of() : evidence);
@@ -47,7 +49,7 @@ public record EvalResult(
     public static EvalResult of(String trialId, String taskId, RunStatus runStatus,
                                 EvalVerdict evalVerdict, ErrorCategory errorCategory,
                                 String reason, String phase, List<Evidence> evidence) {
-        return new EvalResult(SCHEMA_VERSION, trialId, taskId, runStatus, evalVerdict,
+        return new EvalResult(SCHEMA_VERSION, trialId, taskId, "react", runStatus, evalVerdict,
                 errorCategory, reason, phase, evidence, List.of());
     }
 
@@ -55,7 +57,15 @@ public record EvalResult(
                                 EvalVerdict evalVerdict, ErrorCategory errorCategory,
                                 String reason, String phase, List<Evidence> evidence,
                                 List<LlmCall> llmCalls) {
-        return new EvalResult(SCHEMA_VERSION, trialId, taskId, runStatus, evalVerdict,
+        return new EvalResult(SCHEMA_VERSION, trialId, taskId, "react", runStatus, evalVerdict,
+                errorCategory, reason, phase, evidence, llmCalls);
+    }
+
+    public static EvalResult of(String trialId, String taskId, EvalMode mode, RunStatus runStatus,
+                                EvalVerdict evalVerdict, ErrorCategory errorCategory,
+                                String reason, String phase, List<Evidence> evidence,
+                                List<LlmCall> llmCalls) {
+        return new EvalResult(SCHEMA_VERSION, trialId, taskId, mode.id(), runStatus, evalVerdict,
                 errorCategory, reason, phase, evidence, llmCalls);
     }
 
