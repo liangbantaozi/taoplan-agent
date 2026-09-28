@@ -43,13 +43,26 @@ def main() -> int:
         case_data = json.loads(case_path.read_text(encoding="utf-8"))
         trial_id = f"{case_data['taskId']}-{int(time.time())}-{uuid.uuid4().hex[:8]}"
         trial_dir = output / trial_id
+        bootstrap = output / ".bootstrap" / trial_id
+        bootstrap_home = bootstrap / "home"
+        bootstrap_temp = bootstrap / "temp"
+        bootstrap_audit = bootstrap / "audit"
+        bootstrap_home.mkdir(parents=True)
+        bootstrap_temp.mkdir(parents=True)
+        bootstrap_audit.mkdir(parents=True)
         command = ["java", "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8",
-                   "-Dsun.stderr.encoding=UTF-8", "-cp", args.classpath, "com.paicli.eval.EvalMain",
+                   "-Dsun.stderr.encoding=UTF-8", f"-Duser.home={bootstrap_home}",
+                   f"-Djava.io.tmpdir={bootstrap_temp}", f"-Dpaicli.audit.dir={bootstrap_audit}",
+                   "-cp", args.classpath, "com.paicli.eval.EvalMain",
                    "--case", str(case_path), "--repo", str(repo),
                    "--trial-dir", str(trial_dir)]
+        child_env = os.environ.copy()
+        child_env.update({"TEMP": str(bootstrap_temp), "TMP": str(bootstrap_temp),
+                          "USERPROFILE": str(bootstrap_home), "HOME": str(bootstrap_home),
+                          "PAICLI_AUDIT_DIR": str(bootstrap_audit)})
         process = subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                                   errors="replace")
+                                   errors="replace", env=child_env)
         try:
             stdout, stderr = process.communicate(timeout=args.timeout_seconds)
             status = "completed" if process.returncode == 0 else "error"

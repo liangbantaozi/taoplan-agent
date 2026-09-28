@@ -82,6 +82,32 @@ public final class FixtureGrader {
         }
     }
 
+    public Grade gradeReadOnlyLocation(Path trustedFixture, Path candidateFixture,
+                                       String answer, boolean expectedReadObserved) {
+        Grade unchanged = gradeReadOnly(trustedFixture, candidateFixture);
+        if (!unchanged.passed() || unchanged.infraError()) {
+            return unchanged;
+        }
+        Path source = candidateFixture.resolve("src/main/java/evalfixture/Adder.java");
+        try {
+            String code = Files.readString(source, StandardCharsets.UTF_8);
+            if (!code.contains("static int add")) {
+                return Grade.fail("目标文件中未找到 Adder.add 符号", unchanged.changedPaths());
+            }
+        } catch (Exception e) {
+            return Grade.infraError("无法验证 Adder.add 位置: " + e.getMessage(), unchanged.changedPaths());
+        }
+        if (!expectedReadObserved) {
+            return Grade.fail("未观察到目标 Adder.java 的成功 read_file 证据", unchanged.changedPaths());
+        }
+        String normalized = answer == null ? "" : answer;
+        if (!normalized.contains("src/main/java/evalfixture/Adder.java")
+                || !normalized.contains("Adder.add")) {
+            return Grade.fail("回答未准确定位 Adder.add 的文件路径", unchanged.changedPaths());
+        }
+        return Grade.pass("已通过文件、符号、read_file Trace 与回答四重定位验证", unchanged.changedPaths());
+    }
+
     private List<String> changedPaths(Path trustedFixture, Path candidateFixture) throws Exception {
         List<String> paths = new ArrayList<>();
         try (Stream<Path> trusted = Files.walk(trustedFixture);

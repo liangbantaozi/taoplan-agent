@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -44,5 +45,17 @@ class ReactTrialRunnerTest {
         assertNotEquals(firstTrace, secondTrace);
         assertTrue(Files.isDirectory(first.resolve("home")));
         assertTrue(Files.isDirectory(second.resolve("home")));
+    }
+
+    @Test
+    void mockRegistryExposesOnlyPilotToolsAndRejectsOthers() {
+        Path workspace = ROOT.resolve("target/eval-stage-1b/registry-" + UUID.randomUUID());
+        EvalToolRegistry registry = new EvalToolRegistry(workspace, Set.of(),
+                new com.paicli.trace.RunTraceCollector());
+        Set<String> names = registry.getToolDefinitions().stream()
+                .map(com.paicli.llm.LlmClient.Tool::name).collect(java.util.stream.Collectors.toSet());
+        assertEquals(Set.of("read_file", "write_file", "execute_command"), names);
+        assertTrue(registry.executeTool("web_search", "{\"query\":\"x\"}")
+                .contains("mock-only"));
     }
 }

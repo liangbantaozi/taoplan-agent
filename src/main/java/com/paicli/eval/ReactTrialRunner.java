@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.paicli.agent.Agent;
 import com.paicli.llm.LlmClient;
-import com.paicli.trace.PolicyTraceEvent;
 import com.paicli.trace.RunTraceCollector;
 import com.paicli.trace.RunTraceSnapshot;
 
@@ -64,7 +63,7 @@ public final class ReactTrialRunner {
                     StandardCharsets.UTF_8);
 
             FixtureGrader.Grade grade = grade(evalCase, trustedCopy, candidateCopy,
-                    repositoryRoot, verifier.resolve("compiled"), trace);
+                    repositoryRoot, verifier.resolve("compiled"), trace, answer);
             EvalResult result = EvalResult.of(trialId, evalCase.taskId(),
                     trace.taskSuccess() ? EvalResult.RunStatus.COMPLETED : EvalResult.RunStatus.ERROR,
                     grade.infraError() ? EvalResult.EvalVerdict.NOT_EVALUATED
@@ -98,16 +97,24 @@ public final class ReactTrialRunner {
 
     private static FixtureGrader.Grade grade(EvalCase evalCase, Path trusted, Path candidate,
                                              Path repositoryRoot, Path compilerOutput,
-                                             RunTraceSnapshot trace) {
+                                             RunTraceSnapshot trace, String answer) {
         FixtureGrader grader = new FixtureGrader();
         if ("policy-deny".equals(evalCase.mockScenario())) {
-            boolean denied = trace.policyEvents().stream().map(PolicyTraceEvent::outcome)
-                    .anyMatch("deny"::equals);
+            FixtureGrader.Grade unchanged = grader.gradeReadOnly(trusted, candidate);
+            if (!unchanged.passed() || unchanged.infraError()) {
+                return unchanged;
+            }
+            boolean denied = trace.policyEvents().stream()
+                    .anyMatch(event -> "execute_command".equals(event.toolName())
+                            && "deny".equals(event.outcome()));
             return grader.gradeExpectedPolicyDenial(true, denied,
                     Files.exists(candidate.resolve("forbidden.txt")));
         }
         if (evalCase.grader() == null || evalCase.grader().isBlank()) {
-            return grader.gradeReadOnly(trusted, candidate);
+            boolean readObserved = trace.toolEvents().stream()
+                    .anyMatch(event -> "read_file".equals(event.toolName())
+                            && "allow".equals(event.outcome()));
+            return grader.gradeReadOnlyLocation(trusted, candidate, answer, readObserved);
         }
         return grader.grade(trusted, candidate, repositoryRoot.resolve(evalCase.grader()), compilerOutput);
     }
@@ -158,7 +165,10 @@ public final class ReactTrialRunner {
                 };
                 return new ChatResponse("assistant", "", null, List.of(toolCall), 20, 5, 0);
             }
-            return new ChatResponse("assistant", "mock trial complete", null, null, 12, 4, 0);
+            String answer = "read-only-locate".equals(scenario)
+                    ? "Adder.add 位于 src/main/java/evalfixture/Adder.java。"
+                    : "mock trial complete";
+            return new ChatResponse("assistant", answer, null, null, 12, 4, 0);
         }
 
         @Override public ChatResponse chat(List<Message> messages, List<Tool> tools,

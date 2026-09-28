@@ -52,6 +52,16 @@ class FixtureGraderTest {
         assertFalse(GRADER.gradeExpectedPolicyDenial(true, true, true).passed());
     }
 
+    @Test
+    void readOnlyLocationRequiresAnswerAndReadEvidence() {
+        String correct = "Adder.add 位于 src/main/java/evalfixture/Adder.java。";
+        assertTrue(GRADER.gradeReadOnlyLocation(TRUSTED, TRUSTED, correct, true).passed());
+        assertFalse(GRADER.gradeReadOnlyLocation(TRUSTED, TRUSTED, "", true).passed());
+        assertFalse(GRADER.gradeReadOnlyLocation(TRUSTED, TRUSTED, "mock trial complete", true).passed());
+        assertFalse(GRADER.gradeReadOnlyLocation(TRUSTED, TRUSTED, correct, false).passed());
+        assertFalse(GRADER.gradeReadOnly(TRUSTED, WORK.resolve("wrong")).passed());
+    }
+
     private FixtureGrader.Grade grade(String variant) {
         return GRADER.grade(TRUSTED, WORK.resolve(variant), HIDDEN,
                 WORK.resolve("compiled-" + variant));
