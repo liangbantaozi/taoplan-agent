@@ -28,7 +28,7 @@ Success criteria:
 
 The first evaluation milestone will establish a repeatable comparison framework for ReAct, Plan-and-Execute, Team, and later optimization versions.
 
-Delivered foundation (phase 1a): a pure-Java deterministic result contract and summary, a tiny versioned Java fixture with an external grader, protected-build-file checks, minimal secret redaction, expected-policy-denial grading, and mock-only collector/state-isolation probes. The production runner, live model execution, Harbor/Docker integration, and full ReAct/Plan/Team collection remain planned work.
+Delivered phase 1b: the phase 1a deterministic contract now has a production ReAct non-interactive entry point, one-process-per-trial D-drive isolation, normal HITL/ToolRegistry/policy/audit and Agent-budget reuse, per-call LLM trace ownership, frozen verifier copies, and a thin outer-timeout runner. Three mock-only pilots cover read-only location, an exact single-file fix, and an expected denial. Live model execution, Harbor/Docker integration, Plan/Team collection, and full execution-path telemetry remain planned work.
 
 ### Versioned task set
 

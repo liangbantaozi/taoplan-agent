@@ -101,12 +101,15 @@ mvn test -DskipTests=false
 - 新增 `/trace` 命令，导出最近一次运行的 Markdown Debug Report 到当前项目 `tmp/trace-report-*.md`，报告包含运行概要、LLM/工具/计划统计、HITL/Policy 拦截摘要、错误列表和建议复盘问题。
 - 这是轻量调试报告，不是完整 Better Harness、离线评测平台或稳定 JSON telemetry 协议；JSON 导出和跨 run 对比作为后续扩展。
 
-### 评测系统阶段 1a：纯 Java 确定性闭环
+### 评测系统阶段 1b：ReAct 非交互适配与 mock 试点
 
 - `com.paicli.eval` 提供版本化结果契约，独立表达 `runStatus`、`evalVerdict` 和 `errorCategory`，并固定 mock 调用的 `source` / `callId` 归属字段，避免把 Trace 的 `task_success` 直接当作验收结论。
 - 汇总只用 `pass + fail` 计算通过率分母，并单列基础设施错误、人工取消、待归类和未启动 trial；证据摘要做最小密钥脱敏。
 - `evaluation/fixtures/tiny-java` 与外置隐藏 grader 覆盖正确补丁、错误/no-op、篡改构建配置跳过测试和预期策略拒绝；mock LLM 测试验证 Collector 实例隔离，并用故意共享状态的负对照确认泄漏探针有效。
-- 当前不含阶段 1b 的正式非交互执行入口、真实模型调用、Harbor/Docker、三模式生产采集或全路径 Trace 重构。
+- `EvalMain` 是一 trial 一进程的正式 ReAct 非交互入口，不复用 `Main.runHeadlessTask` 的简化装配；每个 trial 使用独立 workspace/home/temp/results，并复用 Agent 预算与 `HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard/AuditLog`。
+- `evaluation/runner/run_trials.py` 是薄外层 runner，负责 D 盘输出、一案例一子进程、外层超时和进程树终止；原始 Trace、trusted/candidate verifier 副本与结果 JSON 分开冻结。
+- 三个确定性 mock 试点覆盖只读定位、精确单文件修复和预期策略拒绝；`runStatus` 与 `evalVerdict` 继续独立表达，Trace 增加逐次 LLM `source/callId` 证据。
+- 当前仍不含真实模型调用、Harbor/Docker、Plan/Team 生产采集或全路径 Trace 重构；阶段 1b 结论只代表薄 Runner + mock 后端协议和装配验收。
 
 ### 第七期：异步执行 + 并行工具调用
 

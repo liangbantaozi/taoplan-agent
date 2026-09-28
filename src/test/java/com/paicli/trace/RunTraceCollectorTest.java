@@ -46,6 +46,8 @@ class RunTraceCollectorTest {
         assertEquals(100, snapshot.inputTokens());
         assertEquals(20, snapshot.outputTokens());
         assertEquals(10, snapshot.cachedTokens());
+        assertEquals(1, snapshot.llmEvents().size());
+        assertEquals("llm-1", snapshot.llmEvents().get(0).callId());
         assertEquals(Boolean.TRUE, snapshot.planValid());
         assertEquals(3, snapshot.taskCount());
         assertEquals(2, snapshot.dependencyCount());

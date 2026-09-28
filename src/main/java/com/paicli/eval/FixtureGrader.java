@@ -71,6 +71,17 @@ public final class FixtureGrader {
         return Grade.pass("策略按预期拒绝且无副作用", List.of());
     }
 
+    public Grade gradeReadOnly(Path trustedFixture, Path candidateFixture) {
+        try {
+            List<String> changed = changedPaths(trustedFixture, candidateFixture);
+            return changed.isEmpty()
+                    ? Grade.pass("只读案例未改变 workspace", changed)
+                    : Grade.fail("只读案例发生文件变更: " + String.join(", ", changed), changed);
+        } catch (Exception e) {
+            return Grade.infraError("只读 verifier 基础设施错误: " + e.getMessage(), List.of());
+        }
+    }
+
     private List<String> changedPaths(Path trustedFixture, Path candidateFixture) throws Exception {
         List<String> paths = new ArrayList<>();
         try (Stream<Path> trusted = Files.walk(trustedFixture);

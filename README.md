@@ -338,7 +338,7 @@ mvn test -DskipTests=false
 
 Implemented areas include ReAct, Plan DAG execution, Multi-Agent collaboration, memory and compaction, RAG, multi-model clients, web tools, MCP core, browser session reuse, Skills, terminal rendering, LSP diagnostics, Side-Git snapshots, layered prompts, Runtime API tasks, image input, WeChat iLink text integration, role-level tool filtering, and lightweight run traces.
 
-Evaluation phase 1a adds an offline, deterministic Java foundation: a versioned JSON result contract with independent run status, evaluation verdict, and error category; auditable summary counts; one tiny Java fixture with an external grader; secret redaction; and mock-only trial-isolation probes. It does not yet provide the production evaluation runner, live-model execution, Harbor/Docker integration, or full execution-path telemetry.
+Evaluation phase 1b adds a mock-only production ReAct adapter on top of the phase 1a contract. `EvalMain` runs one trial per process with isolated workspace/home/temp/results directories, reuses the normal Agent budget and HITL/ToolRegistry/policy/audit chain, records per-call LLM ownership, and freezes trusted/candidate verifier copies. The thin Python runner enforces an outer timeout and terminates the child process tree. Three deterministic pilots cover read-only location, an exact single-file fix, and an expected safety denial. Live-model execution, Harbor/Docker integration, Plan/Team collection, and full-path telemetry remain out of scope.
 
 Planned work and known boundaries are tracked in [ROADMAP.md](ROADMAP.md). The comprehensive implementation history and advanced configuration examples remain available in the [Chinese README](README.zh-CN.md).
 

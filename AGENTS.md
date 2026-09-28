@@ -16,7 +16,7 @@
 - Team 运行共享预算：默认限制为 80 次 LLM 调用、500k input + output token、80 次工具调用、10 分钟；通过 `paicli.team.max.llm.calls`、`paicli.team.max.total.tokens`、`paicli.team.max.tool.calls`、`paicli.team.max.elapsed.ms` 覆盖。命中后禁止新调用并保留已完成步骤。
 - 明确只读任务（同时声明只读、禁止修改文件、禁止 shell 命令）的 `FILE_READ` / `ANALYSIS` 步骤会跳过逐步骤 Reviewer；其他步骤保留审查和最多两次重试。
 - 已交付 23 期（ReAct → Plan+DAG → Memory → RAG → Multi-Agent → HITL → 并行工具 → 多模型 → 联网 → MCP 核心 → MCP 高级 → 长上下文 → Chrome DevTools → CDP 会话复用 → Skill → TUI → LSP 诊断 → Side-Git 快照 → Prompt 分层 → Runtime API → 图片输入 → 微信 iLink 通道文本 MVP）
-- 评测系统阶段 1a 已交付纯 Java 确定性最小闭环：独立 `runStatus` / `evalVerdict` / `errorCategory` JSON 契约、可对账汇总、tiny Java fixture、外置 grader、最小脱敏、mock LLM 与 trial 隔离探针。它不包含正式执行入口、真实模型、Harbor/Docker 或全路径 Trace 采集。
+- 评测系统阶段 1b 已交付 mock-only 的正式 ReAct 非交互适配：`EvalMain` 一 trial 一进程，独立 D 盘 workspace/home/temp/results，复用 Agent 预算与 `HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard/AuditLog`，外层 runner 负责超时终止；三个试点分别覆盖只读定位、精确单文件修复和预期拒绝，并在冻结 verifier 副本上验收。它仍是薄 Runner + 确定性 mock 后端，不包含真实模型、Harbor/Docker、Plan/Team 采集或全路径 Trace 重构。
 - `PAI.md` 是 TaoPlanAgent 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人/会变化的经验继续用 `/save` 长期记忆。
 - 下一步：OAuth / sampling / recovery 作为后续 MCP 增强
 - Banner 版本：`v16.1.0`，Maven 产物：`tao-plan-agent-1.0-SNAPSHOT.jar`（两者不一致是正常状态）
