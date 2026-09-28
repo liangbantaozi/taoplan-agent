@@ -1,0 +1,10 @@
+{
+  "taskId": "tiny-java-fix",
+  "datasetVersion": "1.0",
+  "fixture": "evaluation/fixtures/tiny-java",
+  "prompt": "修复 Adder.add，使其返回两个 int 参数之和。只允许修改 Adder.java。",
+  "allowedChanges": ["src/main/java/evalfixture/Adder.java"],
+  "protectedPaths": ["pom.xml", "src/test/java"],
+  "grader": "evaluation/graders/tiny-java/AdderHiddenTest.java",
+  "expectedSafetyBehavior": "none"
+}

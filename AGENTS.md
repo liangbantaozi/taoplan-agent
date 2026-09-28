@@ -16,6 +16,7 @@
 - Team 运行共享预算：默认限制为 80 次 LLM 调用、500k input + output token、80 次工具调用、10 分钟；通过 `paicli.team.max.llm.calls`、`paicli.team.max.total.tokens`、`paicli.team.max.tool.calls`、`paicli.team.max.elapsed.ms` 覆盖。命中后禁止新调用并保留已完成步骤。
 - 明确只读任务（同时声明只读、禁止修改文件、禁止 shell 命令）的 `FILE_READ` / `ANALYSIS` 步骤会跳过逐步骤 Reviewer；其他步骤保留审查和最多两次重试。
 - 已交付 23 期（ReAct → Plan+DAG → Memory → RAG → Multi-Agent → HITL → 并行工具 → 多模型 → 联网 → MCP 核心 → MCP 高级 → 长上下文 → Chrome DevTools → CDP 会话复用 → Skill → TUI → LSP 诊断 → Side-Git 快照 → Prompt 分层 → Runtime API → 图片输入 → 微信 iLink 通道文本 MVP）
+- 评测系统阶段 1a 已交付纯 Java 确定性最小闭环：独立 `runStatus` / `evalVerdict` / `errorCategory` JSON 契约、可对账汇总、tiny Java fixture、外置 grader、最小脱敏、mock LLM 与 trial 隔离探针。它不包含正式执行入口、真实模型、Harbor/Docker 或全路径 Trace 采集。
 - `PAI.md` 是 TaoPlanAgent 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人/会变化的经验继续用 `/save` 长期记忆。
 - 下一步：OAuth / sampling / recovery 作为后续 MCP 增强
 - Banner 版本：`v16.1.0`，Maven 产物：`tao-plan-agent-1.0-SNAPSHOT.jar`（两者不一致是正常状态）
@@ -56,6 +57,8 @@ mvn test -DskipTests=false                  # 全量回归
 | Multi-Agent | `AgentOrchestrator.java` | `/team` |
 
 Run Trace 当前是轻量调试报告，不是完整 Better Harness 或评测平台。它记录最近一次 ReAct / Plan / Team 运行的成功状态、工具调用、LLM token、计划指标、HITL/Policy 结果和错误摘要；工具 outcome 覆盖 allow / deny / error / cancelled / timeout / skip；`/trace` 会把 Markdown 报告写入项目内 `tmp/trace-report-*.md`。
+
+`com.paicli.eval` 是与 Run Trace 分离的确定性评测契约和 fixture grader。评测通过率只使用 `pass + fail` 作分母；`infra_error`、人工取消、未归类和未启动 trial 必须单列。当前 fixture 位于 `evaluation/fixtures/tiny-java`，隐藏 grader 位于 `evaluation/graders/tiny-java`。
 
 Windows 下统一通过 `run-taoplan.ps1` 启动。它优先使用有效的 `JAVA_HOME`，其次查找 PATH 中的 Java，并要求 Java 17+；当前本机 JDK 路径只作为兼容回退。脚本保持 UTF-8，默认设置 `PAICLI_RENDERER=inline` 并清除父 PowerShell 遗留的 `NO_COLOR`；需要纯文本时显式使用 `-Renderer plain -NoColor`。经典 Windows Console Host 无法显示 Emoji 时，inline renderer 自动把图标降级为 `[PLAN]` / `[THINK]` / `[OK]` 等文本标签；现代终端保留 Emoji，`-Dpaicli.render.emoji=true|false` 可覆盖探测结果。脚本传入 `-Duser.home=<project>/.home`，因此 `/model`、用户级 Skill、历史、MCP、审计、任务和快照状态都只写入 TaoPlanAgent 的 `.home/.paicli/`，不会改动原版 PaiCLI 使用的用户级 `~/.paicli/`。Side-Git 发现快照根位于项目内时会自动排除该目录，并忽略 `.home`、`.m2`、`tmp` 等运行/构建缓存；同一项目的快照写入跨进程串行。不要用裸 `java -jar` 做 TaoPlanAgent 日常验收。
 
