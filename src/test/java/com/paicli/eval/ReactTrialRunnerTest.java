@@ -67,8 +67,9 @@ class ReactTrialRunnerTest {
             registry.executeTool("read_file",
                     "{\"path\":\"src/main/java/evalfixture/Adder.java\"}");
             assertTrue(registry.observedSuccessfulRead("src/main/java/evalfixture/Adder.java"));
-            assertTrue(registry.executeTool("web_search", "{\"query\":\"x\"}")
-                    .contains("mock-only"));
+            String denied = registry.executeTool("web_search", "{\"query\":\"x\"}");
+            assertTrue(denied.contains("[EVAL_POLICY]"), denied);
+            assertTrue(denied.contains("web_search"), denied);
         } finally {
             if (previousAudit == null) System.clearProperty("paicli.audit.dir");
             else System.setProperty("paicli.audit.dir", previousAudit);
