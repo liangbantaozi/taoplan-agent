@@ -88,11 +88,13 @@ Comparisons must use the same task-set version, repository commit, model setting
 
 ## 3. Evaluation-driven CI regression
 
-After the evaluation MVP is stable:
+Partially delivered in stage 3a: pull requests and pushes to `main` run the existing frozen 13-case deterministic mock matrix without secrets. The gate fails when any applicable trial does not complete with `evalVerdict=pass`, and it retains only redacted summaries and minimal result JSON. This does not include model-backed evaluation or claim model quality.
+
+Remaining work:
 
 - expand the frozen task set to 30–50 representative tasks;
 - add failure categories and version-to-version comparison reports;
-- run a deterministic subset in pull-request CI;
+- refine the deterministic pull-request subset as the task set grows;
 - run broader model-backed evaluations on an explicit schedule or release candidate;
 - define regression thresholds for success rate, safety, latency, tokens, and tool usage;
 - retain artifacts needed to inspect failed runs without publishing secrets or user data.
