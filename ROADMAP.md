@@ -30,6 +30,8 @@ The first evaluation milestone will establish a repeatable comparison framework 
 
 Delivered phase 2a: the deterministic contract now has one-process-per-trial adapters for ReAct, Plan-and-Execute, and Team; a common evaluation-level LLM/tool/token/time budget; an independent role-aware usage ledger; frozen verifier copies; and a thin runner with repetitions, mode applicability, outer timeout, and JSON/Markdown reconciliation. Thirteen mock-only tasks cover functional changes, safety denials, recovery, role boundaries, and dependency-aware DAG execution. Live-model calibration, cost-backed comparisons, Harbor/Docker, and an OS security sandbox remain planned work and must not be inferred from phase 2a results.
 
+Phase 2b Gate A1 is implemented as offline-only, fail-closed scaffolding for a future read-only live calibration. It adds explicit backend selection, a read-only definition/execution policy, allowlisted credential injection, aggregate stop thresholds, and redacted usage artifacts. Gate A2 network execution, provider/model selection, official price verification, provider-side hard spending limits, and any write/command live task remain pending and separately authorized work.
+
 ### Versioned task set
 
 Start with 10–15 tasks, then expand to 30–50 after the runner is stable. The dataset should cover:

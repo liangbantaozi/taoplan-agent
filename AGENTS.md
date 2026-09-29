@@ -17,6 +17,7 @@
 - 明确只读任务（同时声明只读、禁止修改文件、禁止 shell 命令）的 `FILE_READ` / `ANALYSIS` 步骤会跳过逐步骤 Reviewer；其他步骤保留审查和最多两次重试。
 - 已交付 23 期（ReAct → Plan+DAG → Memory → RAG → Multi-Agent → HITL → 并行工具 → 多模型 → 联网 → MCP 核心 → MCP 高级 → 长上下文 → Chrome DevTools → CDP 会话复用 → Skill → TUI → LSP 诊断 → Side-Git 快照 → Prompt 分层 → Runtime API → 图片输入 → 微信 iLink 通道文本 MVP）
 - 评测系统阶段 2a 已交付 mock-only 离线 MVP：`EvalMain --mode react|plan|team` 一 trial 一进程，三模式共享评测层 LLM/tool/token/time 预算和独立 usage ledger；13 个版本化案例覆盖功能、安全、恢复、角色越权和 DAG，冻结 verifier 独立验收。薄 runner 支持模式、重复次数、适用性跳过、外层超时、JSON/Markdown 对账汇总。真实模型校准、费用结论、Harbor/Docker 和 OS 沙箱仍属于阶段 2b/后续范围。
+- 阶段 2b Gate A1 只交付了真实 provider 校准的离线装配与 fail-closed 测试：默认 backend 仍为 mock；live 仅允许 `read-only-locate`、工具定义与执行层都只允许 `read_file`，子进程只接收最小环境变量白名单，并禁用原始请求、响应和完整 Trace 落盘。真实调用 Gate A2 尚未授权，必须同时提供显式授权环境值、通用评测密钥、固定 provider/model 与数据外发确认；本地 call/token/time 限制只是停止阈值，不是费用硬上限。
 - `PAI.md` 是 TaoPlanAgent 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人/会变化的经验继续用 `/save` 长期记忆。
 - 下一步：OAuth / sampling / recovery 作为后续 MCP 增强
 - Banner 版本：`v16.1.0`，Maven 产物：`tao-plan-agent-1.0-SNAPSHOT.jar`（两者不一致是正常状态）

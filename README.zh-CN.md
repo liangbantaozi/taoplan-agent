@@ -112,6 +112,13 @@ mvn test -DskipTests=false
 - `evaluation/runner/run_trials.py` 支持模式、重复次数、不适用跳过、外层超时和进程树终止；JSON/Markdown 分开对账 started/valid/pass/fail/infra/cancel-or-unclassified/not-started/not-applicable、排除比例和用量。
 - 当前仍不含真实模型调用、费用校准、Harbor/Docker 或 OS 沙箱；阶段 2a 的结果只能证明 mock 协议、装配、隔离和确定性 grader，不是三模式真实能力排名。
 
+### 评测系统阶段 2b Gate A1：只读 live 校准离线装配
+
+- 默认 backend 仍为 mock；Gate A1 仅实现并用 fake/mock 验证 live 参数装配，没有发起真实模型请求，也不产生费用。
+- live 只允许 `read-only-locate`，工具定义层和执行层都只允许 `read_file`；runner 使用最小子进程环境白名单，不透传其他 provider 密钥。
+- live 结果只保存脱敏用量与最小状态，不保存原始请求、回答或完整 Trace。Gate A2 必须另行授权，并提供固定 provider/model、数据外发确认和供应商侧硬消费限制。
+- 本地 LLM 调用数、token 和时间预算只能在调用之间停止后续工作，不能替代供应商最终账单限制，也不能宣称为费用硬上限。
+
 ### 第七期：异步执行 + 并行工具调用
 
 - 同一轮 LLM 返回多个 `tool_calls` 时，工具层会并行执行

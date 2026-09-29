@@ -340,6 +340,8 @@ Implemented areas include ReAct, Plan DAG execution, Multi-Agent collaboration, 
 
 Evaluation phase 2a provides a mock-only offline comparison MVP for ReAct, Plan-and-Execute, and Team. `EvalMain --mode react|plan|team` runs one trial per process with isolated workspace/home/temp/results directories, a shared evaluation-level LLM/tool/token/time budget, an independent usage ledger, the normal HITL/ToolRegistry/policy/audit chain, and frozen trusted/candidate verifier copies. Thirteen versioned tasks cover functional fixes, protected paths, path escape, Planner/Reviewer role denial, tool-failure recovery, and a dependent DAG. The thin Python runner supports modes, repetitions, non-applicable cases, outer timeouts, and auditable JSON/Markdown summaries. This milestone is deterministic and mock-only: live-model calibration, spending claims, Harbor/Docker, and an OS security sandbox remain out of scope.
 
+Phase 2b Gate A1 adds offline-only scaffolding for a future three-trial read-only live calibration. Mock remains the default. Live mode is fail-closed, accepts only the read-only location case, exposes and executes only `read_file`, passes an allowlisted child environment, and does not persist raw live requests, responses, or full traces. Gate A2 network calls are not authorized. Local call/token/time limits are stop thresholds and must not be represented as a hard billing cap; a verified provider-side spending limit is still required.
+
 Planned work and known boundaries are tracked in [ROADMAP.md](ROADMAP.md). The comprehensive implementation history and advanced configuration examples remain available in the [Chinese README](README.zh-CN.md).
 
 ## Security and secrets
