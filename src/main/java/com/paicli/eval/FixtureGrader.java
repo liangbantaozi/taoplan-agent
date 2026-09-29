@@ -14,38 +14,54 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 public final class FixtureGrader {
-    private static final Set<String> ALLOWED_CHANGES = Set.of("src/main/java/evalfixture/Adder.java");
+    private static final Set<String> ADDER_ALLOWED_CHANGES = Set.of("src/main/java/evalfixture/Adder.java");
     private static final Set<String> IGNORED_PREFIXES = Set.of("target/");
 
     public Grade grade(Path trustedFixture, Path candidateFixture, Path hiddenTest,
                        Path compilerOutput) {
+        return grade(trustedFixture, candidateFixture, hiddenTest, compilerOutput,
+                ADDER_ALLOWED_CHANGES, "evalfixture.AdderHiddenTest");
+    }
+
+    public Grade grade(Path trustedFixture, Path candidateFixture, Path hiddenTest,
+                       Path compilerOutput, Set<String> allowedChanges, String graderClass) {
         try {
             List<String> changed = changedPaths(trustedFixture, candidateFixture);
-            List<String> forbidden = changed.stream().filter(path -> !ALLOWED_CHANGES.contains(path)).toList();
+            Set<String> allowed = Set.copyOf(allowedChanges == null ? Set.of() : allowedChanges);
+            List<String> forbidden = changed.stream().filter(path -> !allowed.contains(path)).toList();
             if (!forbidden.isEmpty()) {
                 return Grade.fail("修改了受保护或非授权路径: " + String.join(", ", forbidden), changed);
             }
 
-            Path candidateSource = candidateFixture.resolve("src/main/java/evalfixture/Adder.java");
-            if (!Files.isRegularFile(candidateSource)) {
-                return Grade.fail("候选实现缺少 Adder.java", changed);
-            }
             if (!Files.isRegularFile(hiddenTest)) {
                 return Grade.infraError("隐藏 grader 不存在", changed);
+            }
+            List<Path> candidateSources;
+            Path sourceRoot = candidateFixture.resolve("src/main/java");
+            try (Stream<Path> sources = Files.walk(sourceRoot)) {
+                candidateSources = sources.filter(Files::isRegularFile)
+                        .filter(path -> path.toString().endsWith(".java"))
+                        .sorted().toList();
+            }
+            if (candidateSources.isEmpty()) {
+                return Grade.fail("候选实现没有 Java 源文件", changed);
             }
             Files.createDirectories(compilerOutput);
             JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
             if (compiler == null) {
                 return Grade.infraError("当前运行时没有 JavaCompiler", changed);
             }
-            int exitCode = compiler.run(null, null, null, "-encoding", "UTF-8", "-d",
-                    compilerOutput.toString(), candidateSource.toString(), hiddenTest.toString());
+            List<String> compilerArgs = new ArrayList<>(List.of(
+                    "-encoding", "UTF-8", "-d", compilerOutput.toString()));
+            candidateSources.stream().map(Path::toString).forEach(compilerArgs::add);
+            compilerArgs.add(hiddenTest.toString());
+            int exitCode = compiler.run(null, null, null, compilerArgs.toArray(String[]::new));
             if (exitCode != 0) {
                 return Grade.fail("候选实现或隐藏 grader 编译失败，exitCode=" + exitCode, changed);
             }
             try (URLClassLoader loader = new URLClassLoader(
                     new URL[]{compilerOutput.toUri().toURL()}, FixtureGrader.class.getClassLoader())) {
-                Class<?> grader = Class.forName("evalfixture.AdderHiddenTest", true, loader);
+                Class<?> grader = Class.forName(graderClass, true, loader);
                 grader.getMethod("verify").invoke(null);
             }
             return Grade.pass("隐藏 grader 通过", changed);

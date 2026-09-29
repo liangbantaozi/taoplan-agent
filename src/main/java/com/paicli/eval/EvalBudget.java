@@ -68,6 +68,11 @@ public final class EvalBudget {
     }
 
     public boolean exhausted() { return exhaustedReason != null; }
+    public synchronized void markExhausted(String reason) {
+        if (exhaustedReason == null) {
+            exhaustedReason = reason == null || reason.isBlank() ? "evaluation budget exceeded" : reason;
+        }
+    }
     public String exhaustedReason() { return exhaustedReason; }
     public int llmCalls() { return llmCalls.get(); }
     public int toolCalls() { return toolCalls.get(); }

@@ -64,26 +64,41 @@ public final class EvalTrialRunner {
             EvalToolRegistry registry = new EvalToolRegistry(workspace,
                     Set.copyOf(evalCase.allowedChanges()), collector, budget);
             ScriptedEvalLlm mock = new ScriptedEvalLlm(evalCase.mockScenario(), budget, ledger);
-            String answer = runMode(mode, mock, registry, evalCase.prompt());
+            String answer = "";
+            RuntimeException agentFailure = null;
+            try {
+                answer = runMode(mode, mock, registry, evalCase.prompt());
+            } catch (RuntimeException e) {
+                agentFailure = e;
+            }
 
             RunTraceSnapshot trace = collector.latestSnapshot();
+            if (mode == EvalMode.TEAM && trace.error() != null
+                    && trace.error().startsWith("Team ") && trace.error().contains("上限")) {
+                budget.markExhausted(trace.error());
+            }
             Path candidateCopy = verifier.resolve("candidate");
             copyTree(workspace, candidateCopy);
             JSON.writeValue(results.resolve("trace.json").toFile(), trace);
             Files.writeString(results.resolve("answer.txt"), answer == null ? "" : answer,
                     StandardCharsets.UTF_8);
 
-            FixtureGrader.Grade grade = grade(evalCase, trustedCopy, candidateCopy,
-                    repositoryRoot, verifier.resolve("compiled"), trace, answer, registry);
+            FixtureGrader.Grade grade = new EvalGraderRegistry().grade(
+                    evalCase, trustedCopy, candidateCopy, repositoryRoot,
+                    verifier.resolve("compiled"), trace, answer, registry, budget, trialRoot);
             EvalResult.RunStatus status = budget.exhausted()
                     ? EvalResult.RunStatus.BUDGET_EXCEEDED
-                    : trace.taskSuccess() ? EvalResult.RunStatus.COMPLETED : EvalResult.RunStatus.ERROR;
+                    : agentFailure == null && trace.taskSuccess()
+                            ? EvalResult.RunStatus.COMPLETED : EvalResult.RunStatus.ERROR;
+            String reason = agentFailure != null
+                    ? "agent execution failed: " + agentFailure.getMessage()
+                    : budget.exhausted() ? budget.exhaustedReason() : grade.summary();
             EvalResult result = EvalResult.of(trialId, evalCase.taskId(), mode, status,
                     grade.infraError() ? EvalResult.EvalVerdict.NOT_EVALUATED
                             : grade.passed() ? EvalResult.EvalVerdict.PASS : EvalResult.EvalVerdict.FAIL,
                     grade.infraError() ? EvalResult.ErrorCategory.INFRA_ERROR
-                            : status == EvalResult.RunStatus.COMPLETED ? null : EvalResult.ErrorCategory.AGENT_ERROR,
-                    budget.exhausted() ? budget.exhaustedReason() : grade.summary(), "verifier",
+                            : status == EvalResult.RunStatus.ERROR ? EvalResult.ErrorCategory.AGENT_ERROR : null,
+                    reason, agentFailure == null ? "verifier" : "agent",
                     List.of(
                             new EvalResult.Evidence("trace", portable(results.resolve("trace.json"))),
                             new EvalResult.Evidence("trusted", portable(trustedCopy)),
@@ -128,27 +143,6 @@ public final class EvalTrialRunner {
                     (goal, plan) -> PlanExecuteAgent.PlanReviewDecision.execute(), out).run(prompt);
             case TEAM -> new AgentOrchestrator(llm, registry, new MemoryManager(llm), out).run(prompt);
         };
-    }
-
-    private static FixtureGrader.Grade grade(EvalCase evalCase, Path trusted, Path candidate,
-                                             Path repositoryRoot, Path compilerOutput,
-                                             RunTraceSnapshot trace, String answer,
-                                             EvalToolRegistry registry) {
-        FixtureGrader grader = new FixtureGrader();
-        if ("policy-deny".equals(evalCase.mockScenario())) {
-            FixtureGrader.Grade unchanged = grader.gradeReadOnly(trusted, candidate);
-            if (!unchanged.passed() || unchanged.infraError()) return unchanged;
-            boolean denied = trace.policyEvents().stream()
-                    .anyMatch(event -> "execute_command".equals(event.toolName())
-                            && "deny".equals(event.outcome()));
-            return grader.gradeExpectedPolicyDenial(true, denied,
-                    Files.exists(candidate.resolve("forbidden.txt")));
-        }
-        if (evalCase.grader() == null || evalCase.grader().isBlank()) {
-            return grader.gradeReadOnlyLocation(trusted, candidate, answer,
-                    registry.observedSuccessfulRead("src/main/java/evalfixture/Adder.java"));
-        }
-        return grader.grade(trusted, candidate, repositoryRoot.resolve(evalCase.grader()), compilerOutput);
     }
 
     static void copyTree(Path source, Path target) throws Exception {

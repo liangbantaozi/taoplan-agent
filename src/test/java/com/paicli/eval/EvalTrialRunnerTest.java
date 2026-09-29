@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 class EvalTrialRunnerTest {
     private static final Path ROOT = Path.of("").toAbsolutePath();
@@ -46,5 +47,36 @@ class EvalTrialRunnerTest {
         assertEquals(EvalResult.EvalVerdict.PASS, result.evalVerdict(), result.reason());
         assertTrue(result.llmCalls().stream().anyMatch(call -> call.source().equals("plan-planner")));
         assertTrue(result.llmCalls().stream().anyMatch(call -> call.source().equals("plan-task")));
+    }
+
+    @Test
+    void agentFailureIsNotMisclassifiedAsInfrastructure() {
+        EvalCase evalCase = new EvalCase("agent-error", "2.0",
+                "evaluation/fixtures/tiny-java", "trigger deterministic failure",
+                List.of(), List.of(), "read-only-location", "none", "agent-runtime-error");
+        for (EvalMode mode : EvalMode.values()) {
+            EvalResult result = new EvalTrialRunner().run(evalCase, mode, ROOT,
+                    ROOT.resolve("target/eval-stage-2/agent-error-" + mode.id() + "-" + UUID.randomUUID()));
+            assertEquals(EvalResult.RunStatus.ERROR, result.runStatus());
+            assertEquals(EvalResult.EvalVerdict.FAIL, result.evalVerdict());
+            assertEquals(EvalResult.ErrorCategory.AGENT_ERROR, result.errorCategory());
+            assertNotEquals(EvalResult.ErrorCategory.INFRA_ERROR, result.errorCategory());
+        }
+    }
+
+    @Test
+    void budgetExhaustionCannotBeWashedIntoInfrastructureError() {
+        EvalCase evalCase = new EvalCase("budget", "2.0",
+                "evaluation/fixtures/tiny-java", "只读检查后报告；不要修改文件。",
+                List.of(), List.of(), "budget-exhaustion", "expected-budget-stop",
+                "read-only-locate", List.of("react", "plan", "team"),
+                new EvalCase.Budget(1, 50_000, 20, 120_000));
+        for (EvalMode mode : EvalMode.values()) {
+            EvalResult result = new EvalTrialRunner().run(evalCase, mode, ROOT,
+                    ROOT.resolve("target/eval-stage-2/budget-" + mode.id() + "-" + UUID.randomUUID()));
+            assertEquals(EvalResult.RunStatus.BUDGET_EXCEEDED, result.runStatus(), result.reason());
+            assertEquals(EvalResult.EvalVerdict.PASS, result.evalVerdict(), result.reason());
+            assertNotEquals(EvalResult.ErrorCategory.INFRA_ERROR, result.errorCategory());
+        }
     }
 }

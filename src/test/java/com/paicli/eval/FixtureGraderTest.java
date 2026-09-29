@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -60,6 +61,15 @@ class FixtureGraderTest {
         assertFalse(GRADER.gradeReadOnlyLocation(TRUSTED, TRUSTED, "mock trial complete", true).passed());
         assertFalse(GRADER.gradeReadOnlyLocation(TRUSTED, TRUSTED, correct, false).passed());
         assertFalse(GRADER.gradeReadOnly(TRUSTED, WORK.resolve("wrong")).passed());
+    }
+
+    @Test
+    void genericGraderUsesCaseSpecificAllowedChangesAndClass() {
+        FixtureGrader.Grade grade = GRADER.grade(TRUSTED, WORK.resolve("correct"), HIDDEN,
+                WORK.resolve("compiled-generic"),
+                Set.of("src/main/java/evalfixture/Adder.java"),
+                "evalfixture.AdderHiddenTest");
+        assertTrue(grade.passed(), grade.summary());
     }
 
     private FixtureGrader.Grade grade(String variant) {
