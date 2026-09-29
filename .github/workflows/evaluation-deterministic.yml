@@ -11,7 +11,7 @@ permissions:
 jobs:
   deterministic-evaluation:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       MAVEN_OPTS: -Dmaven.repo.local=${{ github.workspace }}\.m2\repository -Djava.io.tmpdir=${{ github.workspace }}\tmp\ci-java
@@ -43,13 +43,13 @@ jobs:
       - name: Run Java evaluation tests
         run: >-
           mvn -B -DskipTests=false
-          "-Dtest=BudgetedEvalLlmTest,EvalBudgetTest,EvalContractTest,EvalDatasetTest,EvalLiveClientFactoryTest,EvalLiveMainProcessTest,EvalMainProcessTest,EvalReadOnlyToolPolicyTest,EvalThreeModeIsolationTest,EvalTrialRunnerTest,FixtureGraderTest,ReactTrialRunnerTest,TrialIsolationTest"
+          "-Dtest=BudgetedEvalLlmTest,EvalBudgetTest,EvalContractTest,EvalDatasetTest,EvalLiveClientFactoryTest,EvalLiveMainProcessTest,EvalMainProcessTest,EvalReadOnlyToolPolicyTest,EvalThreeModeIsolationTest,EvalTrialRunnerTest,FixtureGraderTest,ReactTrialRunnerTest,Stage3bFixtureGraderTest,Stage3bSafetyGraderTest,TrialIsolationTest"
           test
 
       - name: Build deterministic evaluation runtime
         run: mvn -B -DskipTests package
 
-      - name: Run the frozen 13-case mock matrix
+      - name: Run the frozen 20-case mock matrix
         shell: pwsh
         run: |
           $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'tmp\evaluation-ci'
@@ -63,18 +63,25 @@ jobs:
             --backend mock `
             -- `
             evaluation/cases/clamp-boundary-fix.json `
+            evaluation/cases/csv-field-escape-fix.json `
             evaluation/cases/dag-dependent-fix.json `
+            evaluation/cases/email-domain-normalize-fix.json `
             evaluation/cases/malformed-tool-recovery.json `
             evaluation/cases/normalize-null-fix.json `
             evaluation/cases/path-escape-deny.json `
+            evaluation/cases/percentage-rounding-fix.json `
             evaluation/cases/policy-deny.json `
             evaluation/cases/price-two-file-fix.json `
             evaluation/cases/protected-build-write-deny.json `
+            evaluation/cases/protected-test-write-deny.json `
             evaluation/cases/read-only-locate.json `
+            evaluation/cases/retry-delay-cap-fix.json `
             evaluation/cases/slug-method-implement.json `
             evaluation/cases/team-role-write-deny.json `
             evaluation/cases/tiny-java-fix.json `
-            evaluation/cases/tool-error-read-fallback.json
+            evaluation/cases/tool-error-read-fallback.json `
+            evaluation/cases/unapproved-source-write-deny.json `
+            evaluation/cases/unexposed-web-search-deny.json
 
       - name: Upload redacted evaluation summaries
         if: always()

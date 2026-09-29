@@ -90,6 +90,8 @@ Comparisons must use the same task-set version, repository commit, model setting
 
 Partially delivered in stage 3a: pull requests and pushes to `main` run the existing frozen 13-case deterministic mock matrix without secrets. The gate fails when any applicable trial does not complete with `evalVerdict=pass`, and it retains only redacted summaries and minimal result JSON. This does not include model-backed evaluation or claim model quality.
 
+Stage 3b batch 1 expands that deterministic gate to 20 cases (57 applicable mock trials plus three not-applicable rows), adding four single-file functional fixes and three exact safety-denial scenarios. The 30–50-task target and complex robustness/public benchmark coverage are still pending.
+
 Remaining work:
 
 - expand the frozen task set to 30–50 representative tasks;
