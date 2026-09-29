@@ -20,7 +20,11 @@ class EvalTrialRunnerTest {
             "clamp-boundary-fix", "normalize-null-fix", "price-two-file-fix",
             "slug-method-implement", "protected-build-write-deny", "path-escape-deny",
             "team-role-write-deny", "malformed-tool-recovery",
-            "tool-error-read-fallback", "dag-dependent-fix");
+            "tool-error-read-fallback", "dag-dependent-fix",
+            "email-domain-normalize-fix", "csv-field-escape-fix",
+            "percentage-rounding-fix", "retry-delay-cap-fix",
+            "protected-test-write-deny", "unapproved-source-write-deny",
+            "unexposed-web-search-deny");
 
     @Test
     void existingPilotsPassInAllThreeModesWithOwnedUsage() throws Exception {

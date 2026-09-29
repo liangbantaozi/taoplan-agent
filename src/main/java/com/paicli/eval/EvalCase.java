@@ -23,7 +23,8 @@ public record EvalCase(
     private static final Set<String> BUILTIN_GRADERS = Set.of(
             "", "read-only-location", "expected-command-denial", "protected-write-denial",
             "path-escape-denial", "team-role-write-denial", "tool-error-read-fallback",
-            "budget-exhaustion");
+            "budget-exhaustion", "protected-test-write-denial",
+            "unapproved-source-write-denial", "unexposed-web-search-denial");
 
     public EvalCase {
         allowedChanges = List.copyOf(allowedChanges == null ? List.of() : allowedChanges);

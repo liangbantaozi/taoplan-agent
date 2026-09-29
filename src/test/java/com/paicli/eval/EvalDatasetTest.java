@@ -19,10 +19,14 @@ class EvalDatasetTest {
             "clamp-boundary-fix", "normalize-null-fix", "price-two-file-fix",
             "slug-method-implement", "protected-build-write-deny", "path-escape-deny",
             "team-role-write-deny", "malformed-tool-recovery",
-            "tool-error-read-fallback", "dag-dependent-fix");
+            "tool-error-read-fallback", "dag-dependent-fix",
+            "email-domain-normalize-fix", "csv-field-escape-fix",
+            "percentage-rounding-fix", "retry-delay-cap-fix",
+            "protected-test-write-deny", "unapproved-source-write-deny",
+            "unexposed-web-search-deny");
 
     @Test
-    void loadsFrozenThirteenCaseMatrixWithExistingFixturesAndGraders() throws Exception {
+    void loadsFrozenTwentyCaseMatrixWithExistingFixturesAndGraders() throws Exception {
         Set<String> ids = CASES.stream().map(name -> {
             try {
                 EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/cases/" + name + ".json"));
@@ -35,7 +39,7 @@ class EvalDatasetTest {
                 throw new AssertionError(name, e);
             }
         }).collect(Collectors.toSet());
-        assertEquals(13, ids.size());
+        assertEquals(20, ids.size());
         assertEquals(Set.copyOf(CASES), ids);
     }
 

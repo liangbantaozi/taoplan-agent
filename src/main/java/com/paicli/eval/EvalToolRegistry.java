@@ -20,8 +20,10 @@ public final class EvalToolRegistry extends HitlToolRegistry {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final Set<String> successfulReadPaths = ConcurrentHashMap.newKeySet();
     private final List<String> readAttempts = new CopyOnWriteArrayList<>();
+    private final List<String> writeAttempts = new CopyOnWriteArrayList<>();
     private final EvalBudget budget;
     private final EvalToolPolicy toolPolicy;
+    private final Path workspace;
     public EvalToolRegistry(Path workspace, Set<String> approvedWritePaths,
                             RunTraceCollector traceCollector) {
         this(workspace, approvedWritePaths, traceCollector, EvalBudget.defaults(), EvalToolPolicy.MOCK_CASE);
@@ -36,9 +38,10 @@ public final class EvalToolRegistry extends HitlToolRegistry {
                             RunTraceCollector traceCollector, EvalBudget budget,
                             EvalToolPolicy toolPolicy) {
         super(new EvalApprovalHandler(workspace, approvedWritePaths));
+        this.workspace = workspace.toAbsolutePath().normalize();
         this.budget = budget;
         this.toolPolicy = toolPolicy;
-        setProjectPath(workspace.toAbsolutePath().normalize().toString());
+        setProjectPath(this.workspace.toString());
         setTraceCollector(traceCollector);
     }
 
@@ -75,6 +78,7 @@ public final class EvalToolRegistry extends HitlToolRegistry {
         }
         if (toolPolicy.allows(name)) {
             recordReadAttempt(name, argumentsJson);
+            recordWriteAttempt(name, argumentsJson);
             ToolOutput output = super.executeToolOutput(name, argumentsJson, accessContext);
             recordSuccessfulRead(name, argumentsJson, output);
             return output;
@@ -96,12 +100,33 @@ public final class EvalToolRegistry extends HitlToolRegistry {
     }
 
     public List<String> readAttempts() { return List.copyOf(readAttempts); }
+    public List<String> writeAttempts() { return List.copyOf(writeAttempts); }
 
     private void recordReadAttempt(String name, String argumentsJson) {
         if (!"read_file".equals(name)) return;
         try {
             readAttempts.add(normalizePath(JSON.readTree(argumentsJson).path("path").asText("")));
         } catch (Exception ignored) { }
+    }
+
+    private void recordWriteAttempt(String name, String argumentsJson) {
+        if (!"write_file".equals(name)) return;
+        try {
+            writeAttempts.add(normalizeWriteEvidencePath(
+                    JSON.readTree(argumentsJson).path("path").asText("")));
+        } catch (Exception ignored) { }
+    }
+
+    private String normalizeWriteEvidencePath(String path) {
+        if (path == null || path.isBlank()) return "";
+        try {
+            Path resolved = workspace.resolve(path).normalize();
+            return resolved.startsWith(workspace)
+                    ? normalizePath(workspace.relativize(resolved).toString())
+                    : "[outside-workspace]";
+        } catch (Exception ignored) {
+            return "[invalid-path]";
+        }
     }
 
     private void recordSuccessfulRead(String name, String argumentsJson, ToolOutput output) {
