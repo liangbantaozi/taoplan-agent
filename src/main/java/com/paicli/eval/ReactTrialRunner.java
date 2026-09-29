@@ -22,6 +22,11 @@ public final class ReactTrialRunner {
     private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
     public EvalResult run(EvalCase evalCase, Path repositoryRoot, Path trialRoot) {
+        return new EvalTrialRunner().run(evalCase, EvalMode.REACT, repositoryRoot, trialRoot);
+    }
+
+    @SuppressWarnings("unused")
+    private EvalResult runLegacy(EvalCase evalCase, Path repositoryRoot, Path trialRoot) {
         String trialId = trialRoot.getFileName().toString();
         String previousHome = System.getProperty("user.home");
         String previousTemp = System.getProperty("java.io.tmpdir");
