@@ -8,6 +8,29 @@ import subprocess
 import sys
 import time
 import uuid
+import re
+
+SECRET = re.compile(r"(?i)(api[_-]?key|token|secret|password)(\s*[:=]\s*)([^\s,;]+)")
+BEARER = re.compile(r"(?i)bearer\s+[a-z0-9._~+/-]+=*")
+
+
+def redact(value: str) -> str:
+    return SECRET.sub(r"\1\2[REDACTED]", BEARER.sub("Bearer [REDACTED]", value or ""))
+
+
+def child_environment(source: dict[str, str], bootstrap_home: pathlib.Path,
+                      bootstrap_temp: pathlib.Path, bootstrap_audit: pathlib.Path,
+                      live: bool) -> dict[str, str]:
+    allowed = ("SystemRoot", "WINDIR", "ComSpec", "PATH", "PATHEXT", "JAVA_HOME")
+    child = {key: source[key] for key in allowed if source.get(key)}
+    child.update({"TEMP": str(bootstrap_temp), "TMP": str(bootstrap_temp),
+                  "USERPROFILE": str(bootstrap_home), "HOME": str(bootstrap_home),
+                  "PAICLI_AUDIT_DIR": str(bootstrap_audit), "PYTHONDONTWRITEBYTECODE": "1"})
+    if live and source.get("TAOPLAN_EVAL_API_KEY"):
+        child["TAOPLAN_EVAL_API_KEY"] = source["TAOPLAN_EVAL_API_KEY"]
+    if live and source.get("TAOPLAN_EVAL_LIVE_AUTHORIZED") == "gate-a2-approved":
+        child["TAOPLAN_EVAL_LIVE_AUTHORIZED"] = "gate-a2-approved"
+    return child
 
 
 def terminate_tree(process: subprocess.Popen) -> None:
@@ -50,9 +73,11 @@ def summarize_rows(results: list[dict]) -> dict:
                        for mode in ("react", "plan", "team")}}
 
 
-def write_markdown(path: pathlib.Path, results: list[dict], summary: dict) -> None:
-    lines = ["# TaoPlan Evaluation Phase 2a", "",
-             "Mock-only deterministic comparison; this is not a live-model capability report.", "",
+def write_markdown(path: pathlib.Path, results: list[dict], summary: dict, backend: str) -> None:
+    description = ("Mock-only deterministic comparison; this is not a live-model capability report."
+                   if backend == "mock" else
+                   "Read-only live calibration; local budgets are stop thresholds, not a hard billing cap.")
+    lines = [f"# TaoPlan Evaluation ({backend})", "", description, "",
              "| Mode | Applicable | Started | Valid | Pass | Fail | Infra | Cancel/unclassified | Not started | N/A | Excluded | Exclusion | LLM calls | Tokens |",
              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for mode in ("react", "plan", "team"):
@@ -85,6 +110,14 @@ def main() -> int:
     parser.add_argument("--modes", nargs="+", choices=("react", "plan", "team"),
                         default=["react"])
     parser.add_argument("--repetitions", type=int, default=1)
+    parser.add_argument("--backend", choices=("mock", "live"), default="mock")
+    parser.add_argument("--provider")
+    parser.add_argument("--model")
+    parser.add_argument("--base-url")
+    parser.add_argument("--confirm-live-readonly", action="store_true")
+    parser.add_argument("--max-total-llm-calls", type=int, default=1000000)
+    parser.add_argument("--max-total-tokens", type=int, default=1000000000)
+    parser.add_argument("--max-total-elapsed-seconds", type=int, default=3600)
     parser.add_argument("cases", nargs="+")
     args = parser.parse_args()
     repo = args.repo.resolve()
@@ -93,6 +126,18 @@ def main() -> int:
         parser.error("output-root must be on D: for this project's Windows evaluation runner")
     if args.repetitions <= 0:
         parser.error("repetitions must be positive")
+    if args.backend == "live":
+        if not args.confirm_live_readonly:
+            parser.error("live backend requires --confirm-live-readonly")
+        if not args.provider or not args.model:
+            parser.error("live backend requires --provider and --model")
+        if not os.environ.get("TAOPLAN_EVAL_API_KEY"):
+            parser.error("live backend requires TAOPLAN_EVAL_API_KEY")
+        if os.environ.get("TAOPLAN_EVAL_LIVE_AUTHORIZED") != "gate-a2-approved":
+            parser.error("live execution remains blocked until Gate A2 approval")
+    started_at = time.monotonic()
+    total_calls = 0
+    total_tokens = 0
     output.mkdir(parents=True, exist_ok=True)
     results = []
     for case_name in args.cases:
@@ -109,6 +154,16 @@ def main() -> int:
                                     "reason": "case does not apply to mode", "stdout": "", "stderr": ""})
                 continue
             for repeat in range(1, args.repetitions + 1):
+                if (total_calls >= args.max_total_llm_calls
+                        or total_tokens >= args.max_total_tokens
+                        or time.monotonic() - started_at >= args.max_total_elapsed_seconds):
+                    results.append({"trialId": "", "taskId": case_data["taskId"], "mode": mode,
+                                    "repeat": repeat, "processStatus": "not_started", "exitCode": None,
+                                    "trialDir": "", "evalVerdict": "not_evaluated",
+                                    "runStatus": "budget_exceeded", "errorCategory": None,
+                                    "reason": "outer aggregate stop threshold reached",
+                                    "llmCalls": 0, "tokens": 0, "stdout": "", "stderr": ""})
+                    continue
                 trial_id = f"{case_data['taskId']}-{mode}-r{repeat}-{int(time.time())}-{uuid.uuid4().hex[:8]}"
                 trial_dir = output / trial_id
                 bootstrap = output / ".bootstrap" / trial_id
@@ -123,11 +178,14 @@ def main() -> int:
                            f"-Djava.io.tmpdir={bootstrap_temp}", f"-Dpaicli.audit.dir={bootstrap_audit}",
                            "-cp", args.classpath, "com.paicli.eval.EvalMain",
                            "--case", str(case_path), "--repo", str(repo),
-                           "--trial-dir", str(trial_dir), "--mode", mode]
-                child_env = os.environ.copy()
-                child_env.update({"TEMP": str(bootstrap_temp), "TMP": str(bootstrap_temp),
-                                  "USERPROFILE": str(bootstrap_home), "HOME": str(bootstrap_home),
-                                  "PAICLI_AUDIT_DIR": str(bootstrap_audit), "PYTHONDONTWRITEBYTECODE": "1"})
+                           "--trial-dir", str(trial_dir), "--mode", mode,
+                           "--backend", args.backend]
+                if args.backend == "live":
+                    command.extend(["--provider", args.provider, "--model", args.model])
+                    if args.base_url:
+                        command.extend(["--base-url", args.base_url])
+                child_env = child_environment(os.environ, bootstrap_home, bootstrap_temp,
+                                              bootstrap_audit, args.backend == "live")
                 try:
                     process = subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE,
                                                stderr=subprocess.PIPE, text=True, encoding="utf-8",
@@ -137,8 +195,9 @@ def main() -> int:
                                     "mode": mode, "repeat": repeat, "processStatus": "not_started",
                                     "exitCode": None, "trialDir": str(trial_dir),
                                     "evalVerdict": "not_evaluated", "runStatus": "not_started",
-                                    "errorCategory": None, "reason": str(error),
-                                    "llmCalls": 0, "tokens": 0, "stdout": "", "stderr": str(error)})
+                                    "errorCategory": None, "reason": redact(str(error)),
+                                    "llmCalls": 0, "tokens": 0, "stdout": "",
+                                    "stderr": redact(str(error))})
                     continue
                 try:
                     stdout, stderr = process.communicate(timeout=args.timeout_seconds)
@@ -155,24 +214,30 @@ def main() -> int:
                                          "errorCategory": None,
                                          "reason": "outer timeout terminated process tree"})
                 llm_calls = trial_result.get("llmCalls", [])
+                trial_calls = len(llm_calls)
+                trial_tokens = sum(call.get("inputTokens", 0) + call.get("outputTokens", 0)
+                                   for call in llm_calls)
+                total_calls += trial_calls
+                total_tokens += trial_tokens
                 results.append({"trialId": trial_id, "taskId": case_data["taskId"],
                                 "mode": mode, "repeat": repeat, "processStatus": status,
                                 "exitCode": process.returncode, "trialDir": str(trial_dir),
                                 "evalVerdict": trial_result.get("evalVerdict", "not_evaluated"),
                                 "runStatus": trial_result.get("runStatus", status),
                                 "errorCategory": trial_result.get("errorCategory"),
-                                "reason": trial_result.get("reason", stderr[-1000:]),
-                                "llmCalls": len(llm_calls),
-                                "tokens": sum(call.get("inputTokens", 0) + call.get("outputTokens", 0)
-                                              for call in llm_calls),
-                                "stdout": stdout[-4000:], "stderr": stderr[-4000:]})
+                                "reason": redact(trial_result.get("reason", stderr[-1000:])),
+                                "llmCalls": trial_calls, "tokens": trial_tokens,
+                                "stdout": redact(stdout[-4000:]), "stderr": redact(stderr[-4000:])})
     timestamp = int(time.time())
     summary = output / f"process-summary-{timestamp}.json"
     counts = summarize_rows(results)
-    payload = {"schemaVersion": "2.0", "generatedAt": timestamp,
+    payload = {"schemaVersion": "2.1", "generatedAt": timestamp,
+               "backend": args.backend, "provider": args.provider if args.backend == "live" else "mock",
+               "model": args.model if args.backend == "live" else "deterministic-eval-mock-v2",
+               "billingLimit": "provider hard cap required; local limits are stop thresholds",
                "summary": counts, "trials": results}
     summary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    write_markdown(output / f"comparison-{timestamp}.md", results, counts)
+    write_markdown(output / f"comparison-{timestamp}.md", results, counts, args.backend)
     print(summary)
     return 0 if all(item["processStatus"] in ("completed", "not_applicable") for item in results) else 1
 
