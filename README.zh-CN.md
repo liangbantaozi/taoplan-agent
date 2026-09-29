@@ -118,7 +118,7 @@ mvn test -DskipTests=false
 - 三模式请求生成 39 条汇总记录，其中 36 个适用 trial 各自运行在独立 Java 子进程，另外 3 条明确记为 not applicable。
 - runner 只有在每个适用 trial 都已完成且独立 grader 返回 `pass` 时才返回成功；grader fail、基础设施错误、超时、未启动或全部不适用都会让门禁失败，避免“进程退出正常但任务验收失败”的假绿。
 - CI 仅保留脱敏 JSON/Markdown 汇总和最小 `result.json` 七天。30–50 任务扩量、公共基准、真实模型能力与费用回归仍未交付，Gate A2 仍需单独授权。
-- workflow 在完整 mock 矩阵前显式运行 12 个稳定的评测测试类，不宣称“全部 eval 测试通过”。既有 `ReactTrialRunnerTest.mockRegistryExposesOnlyPilotToolsAndTracksExactReadPath` 第 70 行仍断言被拒绝的 `web_search` 文本包含旧文案 `mock-only`；修复该 Java 断言或恢复文案超出阶段 3a 的 runner/CI 授权范围，因此暂不纳入门禁并明确保留为基线问题。
+- workflow 在完整 mock 矩阵前显式运行 `com.paicli.eval` 下全部 13 个评测测试类（当前共 33 项），既覆盖未暴露 `web_search` 的策略拒绝断言，也避免宽泛测试名模式误选其他包。
 
 ### 评测系统阶段 2b Gate A1：只读 live 校准离线装配
 

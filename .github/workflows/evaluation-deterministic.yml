@@ -43,7 +43,7 @@ jobs:
       - name: Run Java evaluation tests
         run: >-
           mvn -B -DskipTests=false
-          "-Dtest=BudgetedEvalLlmTest,EvalBudgetTest,EvalContractTest,EvalDatasetTest,EvalLiveClientFactoryTest,EvalLiveMainProcessTest,EvalMainProcessTest,EvalReadOnlyToolPolicyTest,EvalThreeModeIsolationTest,EvalTrialRunnerTest,FixtureGraderTest,TrialIsolationTest"
+          "-Dtest=BudgetedEvalLlmTest,EvalBudgetTest,EvalContractTest,EvalDatasetTest,EvalLiveClientFactoryTest,EvalLiveMainProcessTest,EvalMainProcessTest,EvalReadOnlyToolPolicyTest,EvalThreeModeIsolationTest,EvalTrialRunnerTest,FixtureGraderTest,ReactTrialRunnerTest,TrialIsolationTest"
           test
 
       - name: Build deterministic evaluation runtime
