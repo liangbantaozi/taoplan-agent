@@ -6,6 +6,7 @@ import com.paicli.agent.Agent;
 import com.paicli.agent.AgentOrchestrator;
 import com.paicli.agent.PlanExecuteAgent;
 import com.paicli.memory.MemoryManager;
+import com.paicli.llm.LlmClient;
 import com.paicli.trace.RunTraceCollector;
 import com.paicli.trace.RunTraceSnapshot;
 
@@ -17,6 +18,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -25,6 +27,11 @@ public final class EvalTrialRunner {
     private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
     public EvalResult run(EvalCase evalCase, EvalMode mode, Path repositoryRoot, Path trialRoot) {
+        return run(evalCase, mode, repositoryRoot, trialRoot, EvalBackend.MOCK, null, null, null);
+    }
+
+    public EvalResult run(EvalCase evalCase, EvalMode mode, Path repositoryRoot, Path trialRoot,
+                          EvalBackend backend, String provider, String model, String baseUrl) {
         String trialId = trialRoot.getFileName().toString();
         String previousHome = System.getProperty("user.home");
         String previousTemp = System.getProperty("java.io.tmpdir");
@@ -41,6 +48,11 @@ public final class EvalTrialRunner {
         try {
             if (!evalCase.supports(mode)) {
                 throw new IllegalArgumentException("case " + evalCase.taskId() + " does not support " + mode.id());
+            }
+            if (backend == EvalBackend.LIVE
+                    && (!"read-only-locate".equals(evalCase.taskId())
+                    || !evalCase.allowedChanges().isEmpty())) {
+                throw new IllegalArgumentException("Gate A live evaluation only allows read-only-locate");
             }
             requireFresh(trialRoot);
             Files.createDirectories(workspace);
@@ -59,15 +71,18 @@ public final class EvalTrialRunner {
             copyTree(fixture, trustedCopy);
 
             EvalBudget budget = evalCase.budget().create();
-            EvalUsageLedger ledger = new EvalUsageLedger();
+            EvalUsageLedger ledger = new EvalUsageLedger(backend == EvalBackend.MOCK);
             RunTraceCollector collector = new RunTraceCollector();
             EvalToolRegistry registry = new EvalToolRegistry(workspace,
-                    Set.copyOf(evalCase.allowedChanges()), collector, budget);
-            ScriptedEvalLlm mock = new ScriptedEvalLlm(evalCase.mockScenario(), budget, ledger);
+                    Set.copyOf(evalCase.allowedChanges()), collector, budget,
+                    backend == EvalBackend.LIVE ? EvalToolPolicy.READ_ONLY_LIVE : EvalToolPolicy.MOCK_CASE);
+            LlmClient llm = backend == EvalBackend.MOCK
+                    ? new ScriptedEvalLlm(evalCase.mockScenario(), budget, ledger)
+                    : new BudgetedEvalLlm(EvalLiveClientFactory.create(provider, model, baseUrl), budget, ledger);
             String answer = "";
             RuntimeException agentFailure = null;
             try {
-                answer = runMode(mode, mock, registry, evalCase.prompt());
+                answer = runMode(mode, llm, registry, evalCase.prompt());
             } catch (RuntimeException e) {
                 agentFailure = e;
             }
@@ -79,10 +94,7 @@ public final class EvalTrialRunner {
             }
             Path candidateCopy = verifier.resolve("candidate");
             copyTree(workspace, candidateCopy);
-            JSON.writeValue(results.resolve("trace.json").toFile(), trace);
-            Files.writeString(results.resolve("answer.txt"), answer == null ? "" : answer,
-                    StandardCharsets.UTF_8);
-            Files.writeString(results.resolve("requests.txt"), ledger.requestsText(), StandardCharsets.UTF_8);
+            writeArtifacts(results, backend, mode, trace, answer, ledger);
 
             FixtureGrader.Grade grade = new EvalGraderRegistry().grade(
                     evalCase, trustedCopy, candidateCopy, repositoryRoot,
@@ -92,7 +104,8 @@ public final class EvalTrialRunner {
                     : agentFailure == null && trace.taskSuccess()
                             ? EvalResult.RunStatus.COMPLETED : EvalResult.RunStatus.ERROR;
             String reason = agentFailure != null
-                    ? "agent execution failed: " + agentFailure.getMessage()
+                    ? backend == EvalBackend.LIVE ? "live provider call failed"
+                    : "agent execution failed: " + agentFailure.getMessage()
                     : budget.exhausted() ? budget.exhaustedReason() : grade.summary();
             EvalResult result = EvalResult.of(trialId, evalCase.taskId(), mode, status,
                     grade.infraError() ? EvalResult.EvalVerdict.NOT_EVALUATED
@@ -106,6 +119,9 @@ public final class EvalTrialRunner {
                             new EvalResult.Evidence("trusted", portable(trustedCopy)),
                             new EvalResult.Evidence("candidate", portable(candidateCopy)),
                             new EvalResult.Evidence("changes", String.join(",", grade.changedPaths())),
+                            new EvalResult.Evidence("backend", backend.id()),
+                            new EvalResult.Evidence("provider", backend == EvalBackend.LIVE ? llm.getProviderName() : "mock"),
+                            new EvalResult.Evidence("model", llm.getModelName()),
                             new EvalResult.Evidence("budget", "llm=" + budget.llmCalls()
                                     + ",tools=" + budget.toolCalls() + ",tokens=" + budget.totalTokens())),
                     ledger.calls());
@@ -132,7 +148,7 @@ public final class EvalTrialRunner {
         }
     }
 
-    private static String runMode(EvalMode mode, ScriptedEvalLlm llm, EvalToolRegistry registry,
+    private static String runMode(EvalMode mode, LlmClient llm, EvalToolRegistry registry,
                                   String prompt) {
         PrintStream out = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
         return switch (mode) {
@@ -158,6 +174,28 @@ public final class EvalTrialRunner {
                 }
             }
         }
+    }
+
+    static void writeArtifacts(Path results, EvalBackend backend, EvalMode mode,
+                               RunTraceSnapshot trace, String answer,
+                               EvalUsageLedger ledger) throws Exception {
+        Files.createDirectories(results);
+        if (backend == EvalBackend.LIVE) {
+            LinkedHashMap<String, Object> safeTrace = new LinkedHashMap<>();
+            safeTrace.put("capture", "disabled-for-live");
+            safeTrace.put("mode", mode.id());
+            safeTrace.put("taskSuccess", trace.taskSuccess());
+            safeTrace.put("stepCount", trace.stepCount());
+            safeTrace.put("toolCallCount", trace.toolCallCount());
+            safeTrace.put("llmCallCount", ledger.calls().size());
+            JSON.writeValue(results.resolve("trace.json").toFile(), safeTrace);
+        } else {
+            JSON.writeValue(results.resolve("trace.json").toFile(), trace);
+        }
+        Files.writeString(results.resolve("answer.txt"), backend == EvalBackend.LIVE
+                        ? "[live response capture disabled]" : answer == null ? "" : answer,
+                StandardCharsets.UTF_8);
+        Files.writeString(results.resolve("requests.txt"), ledger.requestsText(), StandardCharsets.UTF_8);
     }
 
     private static void requireFresh(Path trialRoot) throws Exception {

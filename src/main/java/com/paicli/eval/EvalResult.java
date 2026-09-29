@@ -23,7 +23,7 @@ public record EvalResult(
         List<Evidence> evidence,
         List<LlmCall> llmCalls
 ) {
-    public static final String SCHEMA_VERSION = "2.0";
+    public static final String SCHEMA_VERSION = "2.1";
     private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
     private static final Pattern BEARER = Pattern.compile("(?i)bearer\\s+[a-z0-9._~+/-]+=*");
     private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
@@ -113,11 +113,15 @@ public record EvalResult(
         }
     }
 
-    public record LlmCall(String source, String callId, int inputTokens, int outputTokens) {
+    public record LlmCall(String source, String callId, int inputTokens, int outputTokens,
+                          int cachedInputTokens) {
+        public LlmCall(String source, String callId, int inputTokens, int outputTokens) {
+            this(source, callId, inputTokens, outputTokens, 0);
+        }
         public LlmCall {
             source = requireText(source, "llmCall.source");
             callId = requireText(callId, "llmCall.callId");
-            if (inputTokens < 0 || outputTokens < 0) {
+            if (inputTokens < 0 || outputTokens < 0 || cachedInputTokens < 0) {
                 throw new IllegalArgumentException("LLM token 计数不能为负数");
             }
         }

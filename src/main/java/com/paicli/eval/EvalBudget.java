@@ -78,4 +78,8 @@ public final class EvalBudget {
     public int toolCalls() { return toolCalls.get(); }
     public long totalTokens() { return totalTokens.get(); }
     public long elapsedMillis() { return (System.nanoTime() - startedAtNanos) / 1_000_000L; }
+    public int maxLlmCalls() { return maxLlmCalls; }
+    public long maxTotalTokens() { return maxTotalTokens; }
+    public int maxToolCalls() { return maxToolCalls; }
+    public long maxElapsedMillis() { return maxElapsedMillis; }
 }

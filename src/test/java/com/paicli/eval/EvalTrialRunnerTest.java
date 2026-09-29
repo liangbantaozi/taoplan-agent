@@ -1,6 +1,7 @@
 package com.paicli.eval;
 
 import org.junit.jupiter.api.Test;
+import com.paicli.trace.RunTraceSnapshot;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,6 +11,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class EvalTrialRunnerTest {
     private static final Path ROOT = Path.of("").toAbsolutePath();
@@ -107,5 +109,21 @@ class EvalTrialRunnerTest {
                 }
             }
         }
+    }
+
+    @Test
+    void liveArtifactsDoNotPersistRawPromptResponseOrTracePreview() throws Exception {
+        Path results = ROOT.resolve("target/eval-stage-2b/live-artifacts-" + UUID.randomUUID());
+        EvalUsageLedger ledger = new EvalUsageLedger(false);
+        EvalTrialRunner.writeArtifacts(results, EvalBackend.LIVE, EvalMode.REACT,
+                RunTraceSnapshot.empty(), "sensitive raw response", ledger);
+
+        String answer = Files.readString(results.resolve("answer.txt"));
+        String requests = Files.readString(results.resolve("requests.txt"));
+        String trace = Files.readString(results.resolve("trace.json"));
+        assertEquals("[live response capture disabled]", answer);
+        assertEquals("[request capture disabled]", requests);
+        assertFalse(trace.contains("inputPreview"));
+        assertFalse(trace.contains("sensitive raw response"));
     }
 }

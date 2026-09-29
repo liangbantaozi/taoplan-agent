@@ -1,0 +1,13 @@
+package com.paicli.eval;
+
+import java.util.Set;
+
+public enum EvalToolPolicy {
+    MOCK_CASE(Set.of("read_file", "write_file", "execute_command")),
+    READ_ONLY_LIVE(Set.of("read_file"));
+
+    private final Set<String> allowedTools;
+    EvalToolPolicy(Set<String> allowedTools) { this.allowedTools = allowedTools; }
+    public boolean allows(String tool) { return allowedTools.contains(tool); }
+    public Set<String> allowedTools() { return allowedTools; }
+}

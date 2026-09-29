@@ -10,6 +10,8 @@ class EvalBudgetTest {
     @Test
     void enforcesSharedLlmToolAndTokenLimits() {
         EvalBudget budget = new EvalBudget(1, 10, 1, 60_000);
+        assertEquals(1, budget.maxLlmCalls());
+        assertEquals(10, budget.maxTotalTokens());
         assertTrue(budget.reserveLlmCall());
         assertFalse(budget.reserveLlmCall());
         assertEquals(1, budget.llmCalls());
