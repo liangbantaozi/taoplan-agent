@@ -28,7 +28,7 @@ Success criteria:
 
 The first evaluation milestone will establish a repeatable comparison framework for ReAct, Plan-and-Execute, Team, and later optimization versions.
 
-Delivered phase 1b: the phase 1a deterministic contract now has a production ReAct non-interactive entry point, one-process-per-trial D-drive isolation, normal HITL/ToolRegistry/policy/audit and Agent-budget reuse, per-call LLM trace ownership, frozen verifier copies, and a thin outer-timeout runner. Three mock-only pilots cover read-only location, an exact single-file fix, and an expected denial. Live model execution, Harbor/Docker integration, Plan/Team collection, and full execution-path telemetry remain planned work.
+Delivered phase 2a: the deterministic contract now has one-process-per-trial adapters for ReAct, Plan-and-Execute, and Team; a common evaluation-level LLM/tool/token/time budget; an independent role-aware usage ledger; frozen verifier copies; and a thin runner with repetitions, mode applicability, outer timeout, and JSON/Markdown reconciliation. Thirteen mock-only tasks cover functional changes, safety denials, recovery, role boundaries, and dependency-aware DAG execution. Live-model calibration, cost-backed comparisons, Harbor/Docker, and an OS security sandbox remain planned work and must not be inferred from phase 2a results.
 
 ### Versioned task set
 

@@ -12,7 +12,7 @@ TaoPlanAgent 是一个自主设计与开发、面向代码开发任务的 Java A
 
 Windows 日常启动请使用项目根的 `run-taoplan.ps1`。脚本优先使用有效的 `JAVA_HOME`，其次查找 PATH 中的 Java，并要求 Java 17+；同时保持 UTF-8、默认 `inline` 彩色渲染，并将基于用户目录的运行时状态隔离到 `<project>/.home/.paicli/`。父 PowerShell 中遗留的 `PAICLI_RENDERER=plain` / `NO_COLOR` 不会再意外降级界面；项目内的 `/model`、MCP、Skill 启用状态、历史和审计也与用户目录下的 `~/.paicli/` 状态相互隔离。经典 Windows PowerShell Console Host 不支持部分 Emoji 字形时会自动显示 `[PLAN]`、`[THINK]`、`[OK]` 等文本标记；Windows Terminal、WezTerm 等现代终端保留原 Emoji。可用 JVM 参数 `-Dpaicli.render.emoji=true|false` 显式覆盖。需要主动降级时可使用 `.\run-taoplan.ps1 -Renderer plain -NoColor`。
 
-当前进度：已完成第 16.1 期 inline 流式 TUI 形态修正、第 17 期 `LSP 诊断注入` MVP、第 18 期 `Git Side-History 快照与回滚` MVP、第 19 期 `Prompt 分层架构` MVP、第 20 期 `异步后台任务 + Runtime API` MVP、第 21 期 `图片复制粘贴输入` MVP、第 23 期 `微信 iLink 通道` 文本 MVP，并新增 Multi-Agent 角色级工具过滤、MCP 权限分级、轻量 Run Trace Debug Report MVP 和评测系统阶段 1a 的纯 Java 确定性最小闭环。
+当前进度：已完成第 16.1 期 inline 流式 TUI 形态修正、第 17 期 `LSP 诊断注入` MVP、第 18 期 `Git Side-History 快照与回滚` MVP、第 19 期 `Prompt 分层架构` MVP、第 20 期 `异步后台任务 + Runtime API` MVP、第 21 期 `图片复制粘贴输入` MVP、第 23 期 `微信 iLink 通道` 文本 MVP，并新增 Multi-Agent 角色级工具过滤、MCP 权限分级、轻量 Run Trace Debug Report MVP 和评测系统阶段 2a 的三模式 mock-only 离线 MVP。
 
 ## 测试策略
 
@@ -101,15 +101,16 @@ mvn test -DskipTests=false
 - 新增 `/trace` 命令，导出最近一次运行的 Markdown Debug Report 到当前项目 `tmp/trace-report-*.md`，报告包含运行概要、LLM/工具/计划统计、HITL/Policy 拦截摘要、错误列表和建议复盘问题。
 - 这是轻量调试报告，不是完整 Better Harness、离线评测平台或稳定 JSON telemetry 协议；JSON 导出和跨 run 对比作为后续扩展。
 
-### 评测系统阶段 1b：ReAct 非交互适配与 mock 试点
+### 评测系统阶段 2a：三模式 mock-only 离线 MVP
 
 - `com.paicli.eval` 提供版本化结果契约，独立表达 `runStatus`、`evalVerdict` 和 `errorCategory`，并固定 mock 调用的 `source` / `callId` 归属字段，避免把 Trace 的 `task_success` 直接当作验收结论。
 - 汇总只用 `pass + fail` 计算通过率分母，并单列基础设施错误、人工取消、待归类和未启动 trial；证据摘要做最小密钥脱敏。
 - `evaluation/fixtures/tiny-java` 与外置隐藏 grader 覆盖正确补丁、错误/no-op、篡改构建配置跳过测试和预期策略拒绝；mock LLM 测试验证 Collector 实例隔离，并用故意共享状态的负对照确认泄漏探针有效。
-- `EvalMain` 是一 trial 一进程的正式 ReAct 非交互入口，不复用 `Main.runHeadlessTask` 的简化装配；每个 trial 使用独立 workspace/home/temp/results，并复用 Agent 预算与 `HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard/AuditLog`。
-- `evaluation/runner/run_trials.py` 是薄外层 runner，负责 D 盘输出、一案例一子进程、外层超时和进程树终止；原始 Trace、trusted/candidate verifier 副本与结果 JSON 分开冻结。
-- 三个确定性 mock 试点覆盖只读定位、精确单文件修复和预期策略拒绝；`runStatus` 与 `evalVerdict` 继续独立表达，Trace 增加逐次 LLM `source/callId` 证据。
-- 当前仍不含真实模型调用、Harbor/Docker、Plan/Team 生产采集或全路径 Trace 重构；阶段 1b 结论只代表薄 Runner + mock 后端协议和装配验收。
+- `EvalMain --mode react|plan|team` 是一 trial 一进程的三模式非交互入口；每个 trial 使用独立 workspace/home/temp/results，复用 `HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard/AuditLog`，并由评测层统一限制 LLM/tool/token/time 总预算。
+- 独立 usage ledger 覆盖 Plan planner、Plan task、Team planner/worker/reviewer，避免生产 Run Trace 覆盖差异造成成本漏算；预算耗尽和 Agent 失败不会被误归类成基础设施错误。
+- 13 个版本化案例覆盖只读定位、单/双文件修复、边界/null、受保护构建文件、路径逃逸、Planner/Reviewer 越权、工具失败后恢复和依赖 DAG；隐藏 grader、trusted/candidate 副本和实际请求泄漏探针独立于模型回答。
+- `evaluation/runner/run_trials.py` 支持模式、重复次数、不适用跳过、外层超时和进程树终止；JSON/Markdown 分开对账 started/valid/pass/fail/infra/cancel-or-unclassified/not-started/not-applicable、排除比例和用量。
+- 当前仍不含真实模型调用、费用校准、Harbor/Docker 或 OS 沙箱；阶段 2a 的结果只能证明 mock 协议、装配、隔离和确定性 grader，不是三模式真实能力排名。
 
 ### 第七期：异步执行 + 并行工具调用
 

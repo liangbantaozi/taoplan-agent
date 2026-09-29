@@ -16,7 +16,7 @@
 - Team 运行共享预算：默认限制为 80 次 LLM 调用、500k input + output token、80 次工具调用、10 分钟；通过 `paicli.team.max.llm.calls`、`paicli.team.max.total.tokens`、`paicli.team.max.tool.calls`、`paicli.team.max.elapsed.ms` 覆盖。命中后禁止新调用并保留已完成步骤。
 - 明确只读任务（同时声明只读、禁止修改文件、禁止 shell 命令）的 `FILE_READ` / `ANALYSIS` 步骤会跳过逐步骤 Reviewer；其他步骤保留审查和最多两次重试。
 - 已交付 23 期（ReAct → Plan+DAG → Memory → RAG → Multi-Agent → HITL → 并行工具 → 多模型 → 联网 → MCP 核心 → MCP 高级 → 长上下文 → Chrome DevTools → CDP 会话复用 → Skill → TUI → LSP 诊断 → Side-Git 快照 → Prompt 分层 → Runtime API → 图片输入 → 微信 iLink 通道文本 MVP）
-- 评测系统阶段 1b 已交付 mock-only 的正式 ReAct 非交互适配：`EvalMain` 一 trial 一进程，独立 D 盘 workspace/home/temp/results，复用 Agent 预算与 `HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard/AuditLog`，外层 runner 负责超时终止；三个试点分别覆盖只读定位、精确单文件修复和预期拒绝，并在冻结 verifier 副本上验收。它仍是薄 Runner + 确定性 mock 后端，不包含真实模型、Harbor/Docker、Plan/Team 采集或全路径 Trace 重构。
+- 评测系统阶段 2a 已交付 mock-only 离线 MVP：`EvalMain --mode react|plan|team` 一 trial 一进程，三模式共享评测层 LLM/tool/token/time 预算和独立 usage ledger；13 个版本化案例覆盖功能、安全、恢复、角色越权和 DAG，冻结 verifier 独立验收。薄 runner 支持模式、重复次数、适用性跳过、外层超时、JSON/Markdown 对账汇总。真实模型校准、费用结论、Harbor/Docker 和 OS 沙箱仍属于阶段 2b/后续范围。
 - `PAI.md` 是 TaoPlanAgent 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人/会变化的经验继续用 `/save` 长期记忆。
 - 下一步：OAuth / sampling / recovery 作为后续 MCP 增强
 - Banner 版本：`v16.1.0`，Maven 产物：`tao-plan-agent-1.0-SNAPSHOT.jar`（两者不一致是正常状态）
@@ -58,7 +58,7 @@ mvn test -DskipTests=false                  # 全量回归
 
 Run Trace 当前是轻量调试报告，不是完整 Better Harness 或评测平台。它记录最近一次 ReAct / Plan / Team 运行的成功状态、工具调用、LLM token、计划指标、HITL/Policy 结果和错误摘要；工具 outcome 覆盖 allow / deny / error / cancelled / timeout / skip；`/trace` 会把 Markdown 报告写入项目内 `tmp/trace-report-*.md`。
 
-`com.paicli.eval` 是与 Run Trace 分离的确定性评测契约和 fixture grader。评测通过率只使用 `pass + fail` 作分母；`infra_error`、人工取消、未归类和未启动 trial 必须单列。当前 fixture 位于 `evaluation/fixtures/tiny-java`，隐藏 grader 位于 `evaluation/graders/tiny-java`。
+`com.paicli.eval` 是与 Run Trace 分离的确定性评测契约和 fixture grader。评测通过率只使用 `pass + fail` 作分母；`infra_error`、人工取消/未归类、未启动和不适用 trial 必须单列。当前冻结案例位于 `evaluation/cases`，fixture/grader 分别位于 `evaluation/fixtures/{tiny-java,mvp-java}` 和 `evaluation/graders/{tiny-java,mvp-java}`。
 
 Windows 下统一通过 `run-taoplan.ps1` 启动。它优先使用有效的 `JAVA_HOME`，其次查找 PATH 中的 Java，并要求 Java 17+；当前本机 JDK 路径只作为兼容回退。脚本保持 UTF-8，默认设置 `PAICLI_RENDERER=inline` 并清除父 PowerShell 遗留的 `NO_COLOR`；需要纯文本时显式使用 `-Renderer plain -NoColor`。经典 Windows Console Host 无法显示 Emoji 时，inline renderer 自动把图标降级为 `[PLAN]` / `[THINK]` / `[OK]` 等文本标签；现代终端保留 Emoji，`-Dpaicli.render.emoji=true|false` 可覆盖探测结果。脚本传入 `-Duser.home=<project>/.home`，因此 `/model`、用户级 Skill、历史、MCP、审计、任务和快照状态都只写入 TaoPlanAgent 的 `.home/.paicli/`，不会改动原版 PaiCLI 使用的用户级 `~/.paicli/`。Side-Git 发现快照根位于项目内时会自动排除该目录，并忽略 `.home`、`.m2`、`tmp` 等运行/构建缓存；同一项目的快照写入跨进程串行。不要用裸 `java -jar` 做 TaoPlanAgent 日常验收。
 
