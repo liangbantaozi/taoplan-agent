@@ -73,6 +73,15 @@ def summarize_rows(results: list[dict]) -> dict:
                        for mode in ("react", "plan", "team")}}
 
 
+def batch_succeeded(results: list[dict]) -> bool:
+    """Return true only when every applicable trial completed and passed its grader."""
+    applicable = [item for item in results if item.get("processStatus") != "not_applicable"]
+    return bool(applicable) and all(
+        item.get("processStatus") == "completed" and item.get("evalVerdict") == "pass"
+        for item in applicable
+    )
+
+
 def write_markdown(path: pathlib.Path, results: list[dict], summary: dict, backend: str) -> None:
     description = ("Mock-only deterministic comparison; this is not a live-model capability report."
                    if backend == "mock" else
@@ -239,7 +248,7 @@ def main() -> int:
     summary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     write_markdown(output / f"comparison-{timestamp}.md", results, counts, args.backend)
     print(summary)
-    return 0 if all(item["processStatus"] in ("completed", "not_applicable") for item in results) else 1
+    return 0 if batch_succeeded(results) else 1
 
 
 if __name__ == "__main__":

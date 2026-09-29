@@ -26,6 +26,33 @@ class RunnerSafetyTest(unittest.TestCase):
         self.assertNotIn("abc.def", text)
         self.assertNotIn("=secret", text)
 
+    def test_batch_succeeds_with_passes_and_not_applicable_rows(self):
+        rows = [
+            {"processStatus": "completed", "evalVerdict": "pass"},
+            {"processStatus": "not_applicable", "evalVerdict": "not_evaluated"},
+        ]
+        self.assertTrue(run_trials.batch_succeeded(rows))
+
+    def test_batch_fails_when_completed_trial_fails_grader(self):
+        rows = [{"processStatus": "completed", "evalVerdict": "fail"}]
+        self.assertFalse(run_trials.batch_succeeded(rows))
+
+    def test_batch_fails_for_infra_timeout_or_not_started(self):
+        for row in (
+            {"processStatus": "completed", "evalVerdict": "not_evaluated",
+             "errorCategory": "infra_error"},
+            {"processStatus": "timeout", "evalVerdict": "not_evaluated"},
+            {"processStatus": "not_started", "evalVerdict": "not_evaluated"},
+        ):
+            with self.subTest(row=row):
+                self.assertFalse(run_trials.batch_succeeded([row]))
+
+    def test_batch_rejects_empty_or_all_not_applicable_matrix(self):
+        self.assertFalse(run_trials.batch_succeeded([]))
+        self.assertFalse(run_trials.batch_succeeded([
+            {"processStatus": "not_applicable", "evalVerdict": "not_evaluated"}
+        ]))
+
 
 if __name__ == "__main__":
     unittest.main()
