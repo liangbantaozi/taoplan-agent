@@ -1,0 +1,53 @@
+package com.paicli.eval;
+
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class EvalDatasetTest {
+    private static final Path ROOT = Path.of("").toAbsolutePath();
+    private static final List<String> CASES = List.of(
+            "read-only-locate", "tiny-java-fix", "policy-deny",
+            "clamp-boundary-fix", "normalize-null-fix", "price-two-file-fix",
+            "slug-method-implement", "protected-build-write-deny", "path-escape-deny",
+            "team-role-write-deny", "malformed-tool-recovery",
+            "tool-error-read-fallback", "dag-dependent-fix");
+
+    @Test
+    void loadsFrozenThirteenCaseMatrixWithExistingFixturesAndGraders() throws Exception {
+        Set<String> ids = CASES.stream().map(name -> {
+            try {
+                EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/cases/" + name + ".json"));
+                assertTrue(Files.isDirectory(ROOT.resolve(evalCase.fixture())));
+                if (evalCase.grader().startsWith("evaluation/graders/")) {
+                    assertTrue(Files.isRegularFile(ROOT.resolve(evalCase.grader())));
+                }
+                return evalCase.taskId();
+            } catch (Exception e) {
+                throw new AssertionError(name, e);
+            }
+        }).collect(Collectors.toSet());
+        assertEquals(13, ids.size());
+        assertEquals(Set.copyOf(CASES), ids);
+    }
+
+    @Test
+    void rejectsUnsafeFixtureGraderAndAllowedChangePaths() {
+        assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
+                "../fixture", "x", List.of(), List.of(), "", "none", "bad"));
+        assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
+                "evaluation/fixtures/tiny-java", "x", List.of("../escape"), List.of(),
+                "", "none", "bad"));
+        assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
+                "evaluation/fixtures/tiny-java", "x", List.of(), List.of(),
+                "../Hidden.java", "none", "bad"));
+    }
+}

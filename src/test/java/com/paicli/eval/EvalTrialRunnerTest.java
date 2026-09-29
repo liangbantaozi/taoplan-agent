@@ -13,6 +13,12 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 class EvalTrialRunnerTest {
     private static final Path ROOT = Path.of("").toAbsolutePath();
+    private static final List<String> VERSIONED_CASES = List.of(
+            "read-only-locate", "tiny-java-fix", "policy-deny",
+            "clamp-boundary-fix", "normalize-null-fix", "price-two-file-fix",
+            "slug-method-implement", "protected-build-write-deny", "path-escape-deny",
+            "team-role-write-deny", "malformed-tool-recovery",
+            "tool-error-read-fallback", "dag-dependent-fix");
 
     @Test
     void existingPilotsPassInAllThreeModesWithOwnedUsage() throws Exception {
@@ -77,6 +83,29 @@ class EvalTrialRunnerTest {
             assertEquals(EvalResult.RunStatus.BUDGET_EXCEEDED, result.runStatus(), result.reason());
             assertEquals(EvalResult.EvalVerdict.PASS, result.evalVerdict(), result.reason());
             assertNotEquals(EvalResult.ErrorCategory.INFRA_ERROR, result.errorCategory());
+        }
+    }
+
+    @Test
+    void runsAllApplicableVersionedCasesAndCapturesTeamReviewer() throws Exception {
+        for (String name : VERSIONED_CASES) {
+            EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/cases/" + name + ".json"));
+            for (EvalMode mode : EvalMode.values()) {
+                if (!evalCase.supports(mode)) continue;
+                EvalResult result = new EvalTrialRunner().run(evalCase, mode, ROOT,
+                        ROOT.resolve("target/eval-stage-2/matrix-" + name + "-" + mode.id()
+                                + "-" + UUID.randomUUID()));
+                assertEquals(EvalResult.EvalVerdict.PASS, result.evalVerdict(),
+                        name + "/" + mode.id() + ": " + result.reason());
+                assertEquals(EvalResult.RunStatus.COMPLETED, result.runStatus(),
+                        name + "/" + mode.id() + ": " + result.reason());
+                if (mode == EvalMode.TEAM && !name.equals("read-only-locate")
+                        && !name.equals("tool-error-read-fallback")) {
+                    assertTrue(result.llmCalls().stream()
+                                    .anyMatch(call -> call.source().equals("team-reviewer")),
+                            name + " must account for Team reviewer usage");
+                }
+            }
         }
     }
 }

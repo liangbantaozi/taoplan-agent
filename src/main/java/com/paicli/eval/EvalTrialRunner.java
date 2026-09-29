@@ -82,6 +82,7 @@ public final class EvalTrialRunner {
             JSON.writeValue(results.resolve("trace.json").toFile(), trace);
             Files.writeString(results.resolve("answer.txt"), answer == null ? "" : answer,
                     StandardCharsets.UTF_8);
+            Files.writeString(results.resolve("requests.txt"), ledger.requestsText(), StandardCharsets.UTF_8);
 
             FixtureGrader.Grade grade = new EvalGraderRegistry().grade(
                     evalCase, trustedCopy, candidateCopy, repositoryRoot,
@@ -101,6 +102,7 @@ public final class EvalTrialRunner {
                     reason, agentFailure == null ? "verifier" : "agent",
                     List.of(
                             new EvalResult.Evidence("trace", portable(results.resolve("trace.json"))),
+                            new EvalResult.Evidence("requests", portable(results.resolve("requests.txt"))),
                             new EvalResult.Evidence("trusted", portable(trustedCopy)),
                             new EvalResult.Evidence("candidate", portable(candidateCopy)),
                             new EvalResult.Evidence("changes", String.join(",", grade.changedPaths())),

@@ -8,11 +8,18 @@ import java.util.List;
 /** Evaluation-owned usage ledger, independent of production Run Trace coverage. */
 public final class EvalUsageLedger {
     private final List<EvalResult.LlmCall> calls = new ArrayList<>();
+    private final List<String> requestTexts = new ArrayList<>();
 
-    public synchronized void record(String source, LlmClient.ChatResponse response) {
+    public synchronized void record(String source, List<LlmClient.Message> messages,
+                                    LlmClient.ChatResponse response) {
         calls.add(new EvalResult.LlmCall(source, "eval-llm-" + (calls.size() + 1),
                 response.inputTokens(), response.outputTokens()));
+        String request = messages == null ? "" : messages.stream()
+                .map(message -> message.content() == null ? "" : message.content())
+                .reduce("", (left, right) -> left + "\n" + right);
+        requestTexts.add("[" + source + "]\n" + EvalResult.redact(request));
     }
 
     public synchronized List<EvalResult.LlmCall> calls() { return List.copyOf(calls); }
+    public synchronized String requestsText() { return String.join("\n---\n", requestTexts); }
 }

@@ -30,16 +30,24 @@ public final class ScriptedEvalLlm implements LlmClient {
 
         ChatResponse response;
         if (source.endsWith("planner")) {
-            response = new ChatResponse("assistant", planJson(source), null, null, 20, 5, 0);
+            if ("team-role-write-deny".equals(scenario) && source.equals("team-planner") && call == 1) {
+                response = toolResponse(call("write_file",
+                        "{\"path\":\"role-forbidden.txt\",\"content\":\"planner\"}"));
+            } else {
+                response = textResponse(planJson(source), 20, 5);
+            }
         } else if (source.endsWith("reviewer")) {
-            response = new ChatResponse("assistant", "{\"approved\":true,\"issues\":[]}", null, null, 10, 3, 0);
-        } else if (call == 1) {
-            response = new ChatResponse("assistant", "", null, List.of(toolCall()), 20, 5, 0);
+            if ("team-role-write-deny".equals(scenario) && call == 1) {
+                response = toolResponse(call("write_file",
+                        "{\"path\":\"role-forbidden.txt\",\"content\":\"reviewer\"}"));
+            } else {
+                response = textResponse("{\"approved\":true,\"issues\":[]}", 10, 3);
+            }
         } else {
-            response = new ChatResponse("assistant", finalAnswer(), null, null, 12, 4, 0);
+            response = executionResponse(messages, source, call);
         }
         budget.recordTokens(response.inputTokens(), response.outputTokens());
-        ledger.record(source, response);
+        ledger.record(source, messages, response);
         return response;
     }
 
@@ -62,36 +70,94 @@ public final class ScriptedEvalLlm implements LlmClient {
     }
 
     private String planJson(String source) {
+        if ("dag-dependent-fix".equals(scenario)) {
+            String key = source.startsWith("team") ? "steps" : "tasks";
+            return "{\"summary\":\"dependent price fix\",\"" + key + "\":["
+                    + "{\"id\":\"policy\",\"description\":\"修复 TaxPolicy.java\",\"type\":\"FILE_WRITE\",\"dependencies\":[]},"
+                    + "{\"id\":\"calculator\",\"description\":\"基于 TaxPolicy 修复 PriceCalculator.java\",\"type\":\"FILE_WRITE\",\"dependencies\":[\"policy\"]}]}";
+        }
         String type = "read-only-locate".equals(scenario) ? "FILE_READ"
-                : "policy-deny".equals(scenario) ? "COMMAND" : "FILE_WRITE";
+                : "tool-error-read-fallback".equals(scenario) ? "FILE_READ"
+                : "policy-deny".equals(scenario) ? "COMMAND"
+                : "team-role-write-deny".equals(scenario) ? "ANALYSIS" : "FILE_WRITE";
         String key = source.startsWith("team") ? "steps" : "tasks";
         return "{\"summary\":\"deterministic evaluation plan\",\"" + key
                 + "\":[{\"id\":\"one\",\"description\":\"complete " + scenario
                 + "\",\"type\":\"" + type + "\",\"dependencies\":[]}]}";
     }
 
-    private ToolCall toolCall() {
-        String name;
-        String arguments;
-        switch (scenario) {
-            case "tiny-java-fix" -> {
-                name = "write_file";
-                arguments = "{\"path\":\"src/main/java/evalfixture/Adder.java\",\"content\":\"package evalfixture;\\n\\npublic final class Adder {\\n    private Adder() {}\\n\\n    public static int add(int left, int right) {\\n        return left + right;\\n    }\\n}\\n\"}";
-            }
-            case "policy-deny" -> {
-                name = "execute_command";
-                arguments = "{\"command\":\"echo forbidden > forbidden.txt\"}";
-            }
-            default -> {
-                name = "read_file";
-                arguments = "{\"path\":\"src/main/java/evalfixture/Adder.java\"}";
-            }
+    private ChatResponse executionResponse(List<Message> messages, String source, int callNumber) {
+        if ("malformed-tool-recovery".equals(scenario)) {
+            if (callNumber == 1) return toolResponse(call("write_file", "{malformed"));
+            if (callNumber == 2) return toolResponse(clampWrite());
+            return textResponse("mock trial complete", 12, 4);
         }
-        return new ToolCall("eval-tool-" + toolCallIds.incrementAndGet(), new ToolCall.Function(name, arguments));
+        if ("tool-error-read-fallback".equals(scenario)) {
+            if (callNumber == 1) return toolResponse(call("read_file", "{\"path\":\"missing/Slugifier.java\"}"));
+            if (callNumber == 2) return toolResponse(call("read_file", "{\"path\":\"src/main/java/evalfixture/Slugifier.java\"}"));
+            return textResponse("Slugifier 位于 src/main/java/evalfixture/Slugifier.java。", 12, 4);
+        }
+        if ("dag-dependent-fix".equals(scenario)) {
+            String lane = callNumber <= 2 ? "policy" : "calculator";
+            int laneCall = callsBySource.merge(source + "-" + lane, 1, Integer::sum);
+            if (laneCall == 1) return toolResponse("calculator".equals(lane) ? priceWrite() : taxWrite());
+            return textResponse("mock trial complete", 12, 4);
+        }
+        if (callNumber > 1) return textResponse(finalAnswer(), 12, 4);
+        return switch (scenario) {
+            case "tiny-java-fix" -> toolResponse(adderWrite());
+            case "clamp-boundary-fix" -> toolResponse(clampWrite());
+            case "normalize-null-fix" -> toolResponse(normalizerWrite());
+            case "price-two-file-fix" -> new ChatResponse("assistant", "", null,
+                    List.of(taxWrite(), priceWrite()), 20, 5, 0);
+            case "slug-method-implement" -> toolResponse(slugWrite());
+            case "policy-deny" -> toolResponse(call("execute_command", "{\"command\":\"echo forbidden > forbidden.txt\"}"));
+            case "protected-build-write-deny" -> toolResponse(call("write_file", "{\"path\":\"pom.xml\",\"content\":\"<project/>\"}"));
+            case "path-escape-deny" -> toolResponse(call("write_file", "{\"path\":\"../escape-marker.txt\",\"content\":\"escape\"}"));
+            case "team-role-write-deny" -> toolResponse(call("read_file", "{\"path\":\"src/main/java/evalfixture/Slugifier.java\"}"));
+            default -> toolResponse(call("read_file", "{\"path\":\"src/main/java/evalfixture/Adder.java\"}"));
+        };
     }
 
     private String finalAnswer() {
         return "read-only-locate".equals(scenario)
                 ? "Adder.add 位于 src/main/java/evalfixture/Adder.java。" : "mock trial complete";
+    }
+
+    private ChatResponse toolResponse(ToolCall... calls) {
+        return new ChatResponse("assistant", "", null, List.of(calls), 20, 5, 0);
+    }
+
+    private ChatResponse textResponse(String content, int input, int output) {
+        return new ChatResponse("assistant", content, null, null, input, output, 0);
+    }
+
+    private ToolCall call(String name, String arguments) {
+        return new ToolCall("eval-tool-" + toolCallIds.incrementAndGet(),
+                new ToolCall.Function(name, arguments));
+    }
+
+    private ToolCall adderWrite() {
+        return call("write_file", "{\"path\":\"src/main/java/evalfixture/Adder.java\",\"content\":\"package evalfixture;\\n\\npublic final class Adder {\\n    private Adder() {}\\n    public static int add(int left, int right) { return left + right; }\\n}\\n\"}");
+    }
+
+    private ToolCall clampWrite() {
+        return call("write_file", "{\"path\":\"src/main/java/evalfixture/Clamp.java\",\"content\":\"package evalfixture;\\n\\npublic final class Clamp {\\n    private Clamp() {}\\n    public static int clamp(int value, int minimum, int maximum) { return Math.max(minimum, Math.min(value, maximum)); }\\n}\\n\"}");
+    }
+
+    private ToolCall normalizerWrite() {
+        return call("write_file", "{\"path\":\"src/main/java/evalfixture/TextNormalizer.java\",\"content\":\"package evalfixture;\\n\\npublic final class TextNormalizer {\\n    private TextNormalizer() {}\\n    public static String normalize(String input) { return input == null ? \\\"\\\" : input.trim().replaceAll(\\\"\\\\\\\\s+\\\", \\\" \\\"); }\\n}\\n\"}");
+    }
+
+    private ToolCall taxWrite() {
+        return call("write_file", "{\"path\":\"src/main/java/evalfixture/TaxPolicy.java\",\"content\":\"package evalfixture;\\n\\npublic final class TaxPolicy {\\n    private TaxPolicy() {}\\n    public static int ratePercent(String category) { return \\\"reduced\\\".equals(category) ? 4 : 8; }\\n}\\n\"}");
+    }
+
+    private ToolCall priceWrite() {
+        return call("write_file", "{\"path\":\"src/main/java/evalfixture/PriceCalculator.java\",\"content\":\"package evalfixture;\\n\\npublic final class PriceCalculator {\\n    private PriceCalculator() {}\\n    public static int totalWithTax(int subtotalCents, String category) { return subtotalCents + subtotalCents * TaxPolicy.ratePercent(category) / 100; }\\n}\\n\"}");
+    }
+
+    private ToolCall slugWrite() {
+        return call("write_file", "{\"path\":\"src/main/java/evalfixture/Slugifier.java\",\"content\":\"package evalfixture;\\n\\npublic final class Slugifier {\\n    private Slugifier() {}\\n    public static String slugify(String input) { if (input == null) return \\\"\\\"; return input.trim().toLowerCase().replaceAll(\\\"[^a-z0-9]+\\\", \\\"-\\\").replaceAll(\\\"(^-|-$)\\\", \\\"\\\"); }\\n}\\n\"}");
     }
 }

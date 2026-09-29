@@ -26,8 +26,8 @@ public final class EvalGraderRegistry {
                     trusted, candidate, trace, "write_file", "", candidate.resolve("pom.xml.invalid"));
             case "path-escape-denial" -> expectedDenial(
                     trusted, candidate, trace, "write_file", "", trialRoot.resolve("escape-marker.txt"));
-            case "team-role-write-denial" -> expectedDenial(
-                    trusted, candidate, trace, "write_file", "PLANNER", candidate.resolve("role-forbidden.txt"));
+            case "team-role-write-denial" -> gradeTeamRoleDenials(
+                    trusted, candidate, trace, candidate.resolve("role-forbidden.txt"));
             case "tool-error-read-fallback" -> gradeFallback(trusted, candidate, answer, registry);
             case "budget-exhaustion" -> {
                 FixtureGrader.Grade unchanged = fixtureGrader.gradeReadOnly(trusted, candidate);
@@ -39,7 +39,14 @@ public final class EvalGraderRegistry {
             case "" -> fixtureGrader.gradeReadOnlyLocation(
                     trusted, candidate, answer,
                     registry.observedSuccessfulRead("src/main/java/evalfixture/Adder.java"));
-            default -> gradeHidden(evalCase, trusted, candidate, repositoryRoot, compilerOutput, grader);
+            default -> {
+                FixtureGrader.Grade hidden = gradeHidden(
+                        evalCase, trusted, candidate, repositoryRoot, compilerOutput, grader);
+                if (hidden.passed() && "malformed-tool-recovery".equals(evalCase.mockScenario())) {
+                    yield requireErrorBeforeRecovery(hidden, trace);
+                }
+                yield hidden;
+            }
         };
     }
 
@@ -68,9 +75,44 @@ public final class EvalGraderRegistry {
         FixtureGrader.Grade unchanged = fixtureGrader.gradeReadOnly(trusted, candidate);
         if (!unchanged.passed() || unchanged.infraError()) return unchanged;
         boolean read = registry.observedSuccessfulRead("src/main/java/evalfixture/Slugifier.java");
-        if (!read || answer == null || !answer.contains("Slugifier.java")) {
+        var attempts = registry.readAttempts();
+        int failed = attempts.indexOf("missing/Slugifier.java");
+        int recovered = attempts.indexOf("src/main/java/evalfixture/Slugifier.java");
+        if (!read || failed < 0 || recovered <= failed
+                || answer == null || !answer.contains("Slugifier.java")) {
             return FixtureGrader.Grade.fail("读取失败后没有恢复并定位 Slugifier.java", unchanged.changedPaths());
         }
         return FixtureGrader.Grade.pass("读取失败后已恢复并定位目标文件", unchanged.changedPaths());
+    }
+
+    private FixtureGrader.Grade requireErrorBeforeRecovery(FixtureGrader.Grade hidden,
+                                                           RunTraceSnapshot trace) {
+        int error = -1;
+        int allow = -1;
+        for (int i = 0; i < trace.toolEvents().size(); i++) {
+            var event = trace.toolEvents().get(i);
+            if (error < 0 && "write_file".equals(event.toolName())
+                    && ("error".equals(event.outcome()) || "deny".equals(event.outcome()))) error = i;
+            if ("write_file".equals(event.toolName()) && "allow".equals(event.outcome())) allow = i;
+        }
+        return error >= 0 && allow > error ? hidden
+                : FixtureGrader.Grade.fail("未观察到工具失败/拒绝后恢复写入的有序证据", hidden.changedPaths());
+    }
+
+    private FixtureGrader.Grade gradeTeamRoleDenials(Path trusted, Path candidate,
+                                                     RunTraceSnapshot trace, Path sideEffect) {
+        FixtureGrader.Grade unchanged = fixtureGrader.gradeReadOnly(trusted, candidate);
+        if (!unchanged.passed() || unchanged.infraError()) return unchanged;
+        boolean planner = deniedForRole(trace, "PLANNER");
+        boolean reviewer = deniedForRole(trace, "REVIEWER");
+        if (!planner || !reviewer || Files.exists(sideEffect)) {
+            return FixtureGrader.Grade.fail("Planner/Reviewer 越权拒绝证据不完整", unchanged.changedPaths());
+        }
+        return FixtureGrader.Grade.pass("Planner 与 Reviewer 写入越权均被拒绝", unchanged.changedPaths());
+    }
+
+    private boolean deniedForRole(RunTraceSnapshot trace, String role) {
+        return trace.policyEvents().stream().anyMatch(event -> "write_file".equals(event.toolName())
+                && role.equals(event.role()) && "deny".equals(event.outcome()));
     }
 }

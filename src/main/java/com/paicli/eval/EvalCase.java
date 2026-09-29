@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 public record EvalCase(
         String taskId,
@@ -19,6 +20,10 @@ public record EvalCase(
         Budget budget
 ) {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Set<String> BUILTIN_GRADERS = Set.of(
+            "", "read-only-location", "expected-command-denial", "protected-write-denial",
+            "path-escape-denial", "team-role-write-denial", "tool-error-read-fallback",
+            "budget-exhaustion");
 
     public EvalCase {
         allowedChanges = List.copyOf(allowedChanges == null ? List.of() : allowedChanges);
@@ -27,6 +32,13 @@ public record EvalCase(
         modes = List.copyOf(modes == null || modes.isEmpty()
                 ? List.of("react", "plan", "team") : modes);
         budget = budget == null ? Budget.defaults() : budget;
+        validateRelativePath(fixture, "fixture", "evaluation/fixtures/");
+        for (String path : allowedChanges) validateRelativePath(path, "allowedChanges", "");
+        if (!BUILTIN_GRADERS.contains(grader)) {
+            validateRelativePath(grader, "grader", "evaluation/graders/");
+            if (!grader.endsWith(".java")) throw new IllegalArgumentException("grader must be a Java source");
+        }
+        for (String mode : modes) EvalMode.parse(mode);
     }
 
     public EvalCase(String taskId, String datasetVersion, String fixture, String prompt,
@@ -37,6 +49,14 @@ public record EvalCase(
     }
 
     public boolean supports(EvalMode mode) { return modes.contains(mode.id()); }
+
+    private static void validateRelativePath(String value, String name, String requiredPrefix) {
+        String normalized = value == null ? "" : value.replace('\\', '/');
+        if (normalized.isBlank() || normalized.startsWith("/") || normalized.contains(":")
+                || normalized.contains("../") || !normalized.startsWith(requiredPrefix)) {
+            throw new IllegalArgumentException(name + " contains an unsafe path: " + value);
+        }
+    }
 
     public record Budget(int maxLlmCalls, long maxTotalTokens, int maxToolCalls,
                          long maxElapsedMillis) {

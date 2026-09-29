@@ -13,12 +13,14 @@ import java.nio.file.Path;
 import java.util.Set;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Production ToolRegistry/HITL chain bound to one isolated trial workspace. */
 public final class EvalToolRegistry extends HitlToolRegistry {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> MOCK_TOOLS = Set.of("read_file", "write_file", "execute_command");
     private final Set<String> successfulReadPaths = ConcurrentHashMap.newKeySet();
+    private final List<String> readAttempts = new CopyOnWriteArrayList<>();
     private final EvalBudget budget;
     public EvalToolRegistry(Path workspace, Set<String> approvedWritePaths,
                             RunTraceCollector traceCollector) {
@@ -52,6 +54,7 @@ public final class EvalToolRegistry extends HitlToolRegistry {
             return ToolOutput.text("[EVAL_BUDGET] " + reason);
         }
         if (MOCK_TOOLS.contains(name)) {
+            recordReadAttempt(name, argumentsJson);
             ToolOutput output = super.executeToolOutput(name, argumentsJson, accessContext);
             recordSuccessfulRead(name, argumentsJson, output);
             return output;
@@ -70,6 +73,15 @@ public final class EvalToolRegistry extends HitlToolRegistry {
 
     public boolean observedSuccessfulRead(String relativePath) {
         return successfulReadPaths.contains(normalizePath(relativePath));
+    }
+
+    public List<String> readAttempts() { return List.copyOf(readAttempts); }
+
+    private void recordReadAttempt(String name, String argumentsJson) {
+        if (!"read_file".equals(name)) return;
+        try {
+            readAttempts.add(normalizePath(JSON.readTree(argumentsJson).path("path").asText("")));
+        } catch (Exception ignored) { }
     }
 
     private void recordSuccessfulRead(String name, String argumentsJson, ToolOutput output) {
