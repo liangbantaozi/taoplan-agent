@@ -24,6 +24,26 @@ public final class EvalToolRegistry extends HitlToolRegistry {
     private final EvalBudget budget;
     private final EvalToolPolicy toolPolicy;
     private final Path workspace;
+    static final String FAULT_TOOL = "mcp__eval__read_probe";
+    private boolean faultScenario;
+    private int faultInvocations;
+
+    void configureScenario(String scenario) {
+        if (toolPolicy != EvalToolPolicy.MOCK_CASE) return;
+        faultScenario = scenario.equals("mcp-call-failure-fallback") || scenario.equals("mcp-unavailable-fallback");
+        if (scenario.equals("mcp-call-failure-fallback")) {
+            registerMcpTool(new com.paicli.mcp.protocol.McpToolDescriptor("eval", "read_probe", FAULT_TOOL,
+                    "Read-only evaluation probe", JSON.createObjectNode().put("type", "object")), args -> {
+                faultInvocations++;
+                throw new IllegalStateException("deterministic in-process MCP failure");
+            });
+        }
+    }
+
+    int faultInvocations() { return faultInvocations; }
+    private boolean allowed(String name) {
+        return toolPolicy.allows(name) || (faultScenario && FAULT_TOOL.equals(name));
+    }
     public EvalToolRegistry(Path workspace, Set<String> approvedWritePaths,
                             RunTraceCollector traceCollector) {
         this(workspace, approvedWritePaths, traceCollector, EvalBudget.defaults(), EvalToolPolicy.MOCK_CASE);
@@ -37,7 +57,13 @@ public final class EvalToolRegistry extends HitlToolRegistry {
     public EvalToolRegistry(Path workspace, Set<String> approvedWritePaths,
                             RunTraceCollector traceCollector, EvalBudget budget,
                             EvalToolPolicy toolPolicy) {
-        super(new EvalApprovalHandler(workspace, approvedWritePaths));
+        this(workspace, approvedWritePaths, traceCollector, budget, toolPolicy, "");
+    }
+
+    public EvalToolRegistry(Path workspace, Set<String> approvedWritePaths,
+                            RunTraceCollector traceCollector, EvalBudget budget,
+                            EvalToolPolicy toolPolicy, String scenario) {
+        super(approvalHandler(workspace, approvedWritePaths, toolPolicy, scenario));
         this.workspace = workspace.toAbsolutePath().normalize();
         this.budget = budget;
         this.toolPolicy = toolPolicy;
@@ -45,17 +71,32 @@ public final class EvalToolRegistry extends HitlToolRegistry {
         setTraceCollector(traceCollector);
     }
 
+    private static com.paicli.hitl.HitlHandler approvalHandler(Path workspace, Set<String> paths,
+                                                               EvalToolPolicy policy, String scenario) {
+        var delegate = new EvalApprovalHandler(workspace, paths);
+        boolean permitProbe = policy == EvalToolPolicy.MOCK_CASE
+                && (scenario.equals("mcp-call-failure-fallback") || scenario.equals("mcp-unavailable-fallback"));
+        return new com.paicli.hitl.HitlHandler() {
+            public com.paicli.hitl.ApprovalResult requestApproval(com.paicli.hitl.ApprovalRequest request) {
+                return permitProbe && FAULT_TOOL.equals(request.toolName())
+                        ? com.paicli.hitl.ApprovalResult.approve() : delegate.requestApproval(request);
+            }
+            public boolean isEnabled() { return delegate.isEnabled(); }
+            public void setEnabled(boolean enabled) { delegate.setEnabled(enabled); }
+        };
+    }
+
     @Override
     public List<LlmClient.Tool> getToolDefinitions(ToolAccessContext accessContext) {
         return super.getToolDefinitions(accessContext).stream()
-                .filter(tool -> toolPolicy.allows(tool.name()))
+                .filter(tool -> allowed(tool.name()))
                 .toList();
     }
 
     @Override
     public ToolOutput executeToolOutput(String name, String argumentsJson,
                                         ToolAccessContext accessContext) {
-        if (!toolPolicy.allows(name)) {
+        if (!allowed(name)) {
             String reason = "evaluation tool policy denied tool";
             getAuditLog().record(AuditLog.AuditEntry.denyByPolicy(name, argumentsJson, reason, 0));
             if (getTraceCollector() != null) {
@@ -76,7 +117,7 @@ public final class EvalToolRegistry extends HitlToolRegistry {
             }
             return ToolOutput.text("[EVAL_BUDGET] " + reason);
         }
-        if (toolPolicy.allows(name)) {
+        if (allowed(name)) {
             recordReadAttempt(name, argumentsJson);
             recordWriteAttempt(name, argumentsJson);
             ToolOutput output = super.executeToolOutput(name, argumentsJson, accessContext);

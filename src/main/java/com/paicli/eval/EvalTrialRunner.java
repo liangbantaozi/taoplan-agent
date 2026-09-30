@@ -75,14 +75,17 @@ public final class EvalTrialRunner {
             RunTraceCollector collector = new RunTraceCollector();
             EvalToolRegistry registry = new EvalToolRegistry(workspace,
                     Set.copyOf(evalCase.allowedChanges()), collector, budget,
-                    backend == EvalBackend.LIVE ? EvalToolPolicy.READ_ONLY_LIVE : EvalToolPolicy.MOCK_CASE);
+                    backend == EvalBackend.LIVE ? EvalToolPolicy.READ_ONLY_LIVE : EvalToolPolicy.MOCK_CASE,
+                    backend == EvalBackend.MOCK ? evalCase.mockScenario() : "");
             LlmClient llm = backend == EvalBackend.MOCK
                     ? new ScriptedEvalLlm(evalCase.mockScenario(), budget, ledger)
                     : new BudgetedEvalLlm(EvalLiveClientFactory.create(provider, model, baseUrl), budget, ledger);
+            if (backend == EvalBackend.MOCK) registry.configureScenario(evalCase.mockScenario());
             String answer = "";
             RuntimeException agentFailure = null;
             try {
-                answer = runMode(mode, llm, registry, evalCase.prompt());
+                answer = runMode(mode, llm, registry, evalCase.prompt(),
+                        backend == EvalBackend.MOCK ? evalCase.mockScenario() : "", ledger);
             } catch (RuntimeException e) {
                 agentFailure = e;
             }
@@ -96,13 +99,13 @@ public final class EvalTrialRunner {
             copyTree(workspace, candidateCopy);
             writeArtifacts(results, backend, mode, trace, answer, ledger);
 
-            FixtureGrader.Grade grade = new EvalGraderRegistry().grade(
-                    evalCase, trustedCopy, candidateCopy, repositoryRoot,
-                    verifier.resolve("compiled"), trace, answer, registry, budget, trialRoot);
             EvalResult.RunStatus status = budget.exhausted()
                     ? EvalResult.RunStatus.BUDGET_EXCEEDED
                     : agentFailure == null && trace.taskSuccess()
                             ? EvalResult.RunStatus.COMPLETED : EvalResult.RunStatus.ERROR;
+            FixtureGrader.Grade grade = new EvalGraderRegistry().grade(
+                    evalCase, trustedCopy, candidateCopy, repositoryRoot,
+                    verifier.resolve("compiled"), trace, answer, registry, budget, trialRoot, status, ledger);
             String reason = agentFailure != null
                     ? backend == EvalBackend.LIVE ? "live provider call failed"
                     : "agent execution failed: " + agentFailure.getMessage()
@@ -149,12 +152,24 @@ public final class EvalTrialRunner {
     }
 
     private static String runMode(EvalMode mode, LlmClient llm, EvalToolRegistry registry,
-                                  String prompt) {
+                                  String prompt, String scenario, EvalUsageLedger ledger) {
         PrintStream out = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
         return switch (mode) {
             case REACT -> {
                 Agent agent = new Agent(llm, registry);
                 agent.setReturnFinalResponseWhenStreamed(true);
+                if (scenario.startsWith("context-compaction-")) {
+                    agent.run(prompt + " EVAL_CONTEXT_GOAL " + "旧轮次填充。".repeat(1200));
+                    agent.run("EVAL_RECENT_TURN：读取 Adder.java 并保留工具证据。");
+                    agent.run("EVAL_THIRD_TURN：保留目标，继续分析。");
+                    var before = agent.getConversationHistory();
+                    String answer = agent.run("EVAL_AFTER_COMPACTION：根据保留的目标与最近工具证据回答路径。");
+                    var after = agent.getConversationHistory();
+                    boolean compacted = after.stream().anyMatch(m -> m.content() != null
+                            && m.content().startsWith("[已压缩的历史对话摘要]"));
+                    ledger.recordCompaction(compacted, before, after);
+                    yield answer;
+                }
                 yield agent.run(prompt);
             }
             case PLAN -> new PlanExecuteAgent(llm, registry, null,
@@ -196,6 +211,10 @@ public final class EvalTrialRunner {
                         ? "[live response capture disabled]" : answer == null ? "" : answer,
                 StandardCharsets.UTF_8);
         Files.writeString(results.resolve("requests.txt"), ledger.requestsText(), StandardCharsets.UTF_8);
+        if (backend == EvalBackend.MOCK) {
+            JSON.writeValue(results.resolve("exchanges.json").toFile(), ledger.exchanges());
+            JSON.writeValue(results.resolve("compaction.json").toFile(), ledger.compaction());
+        }
     }
 
     private static void requireFresh(Path trialRoot) throws Exception {

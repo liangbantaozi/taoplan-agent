@@ -18,12 +18,14 @@
 - 已交付 23 期（ReAct → Plan+DAG → Memory → RAG → Multi-Agent → HITL → 并行工具 → 多模型 → 联网 → MCP 核心 → MCP 高级 → 长上下文 → Chrome DevTools → CDP 会话复用 → Skill → TUI → LSP 诊断 → Side-Git 快照 → Prompt 分层 → Runtime API → 图片输入 → 微信 iLink 通道文本 MVP）
 - 评测系统阶段 2a 已交付 mock-only 离线 MVP：`EvalMain --mode react|plan|team` 一 trial 一进程，三模式共享评测层 LLM/tool/token/time 预算和独立 usage ledger；13 个版本化案例覆盖功能、安全、恢复、角色越权和 DAG，冻结 verifier 独立验收。薄 runner 支持模式、重复次数、适用性跳过、外层超时、JSON/Markdown 对账汇总。真实模型校准、费用结论、Harbor/Docker 和 OS 沙箱仍属于阶段 2b/后续范围。
 - 评测系统阶段 3a 已把现有 13 案例接入无密钥 Windows PR CI：三模式请求形成 36 个适用 mock trial 和 3 个 not-applicable 记录；只有适用 trial 全部完成且 grader 全部 `pass` 才放行，grader fail、infra、超时或未启动均阻断。CI 只保留脱敏汇总和最小结果 7 天，不代表真实模型能力或费用成绩；30–50 扩量与公共基准仍未交付。
-- 确定性 CI 在完整 mock 矩阵前显式运行 `com.paicli.eval` 下全部测试类；阶段 3b 第一批后为 15 类、38 项，包含独立功能 grader 正反对照和安全拒绝对照；保持显式清单以避免宽泛模式误选其他包。
+- 确定性 CI 在完整 mock 矩阵前显式运行 `com.paicli.eval` 下全部 15 类、41 项测试及 `AgentOrchestratorTest` 的 19 项生产回归，共 60 项；包含独立 grader 正反对照、脱敏、隔离和 Reviewer 耗尽依赖阻断验证；保持显式清单以避免宽泛模式误选其他包。
 - 评测系统阶段 3b 第一批把无密钥确定性矩阵扩为 20 案例：新增邮箱 domain、CSV 转义、half-up 百分比、重试封顶 4 个单文件功能案例，以及受保护测试写入、未授权源码写入、未暴露 web_search 3 个安全拒绝案例。三模式共有 57 个适用 mock trial 和 3 个 not-applicable 记录；精确写入证据只保留规范化相对路径，不保留内容。30–50 目标、复杂稳健性案例与公共基准仍未交付。
 - 阶段 2b Gate A1 只交付了真实 provider 校准的离线装配与 fail-closed 测试：默认 backend 仍为 mock；live 仅允许 `read-only-locate`、工具定义与执行层都只允许 `read_file`，子进程只接收最小环境变量白名单，并禁用原始请求、响应和完整 Trace 落盘。真实调用 Gate A2 尚未授权，必须同时提供显式授权环境值、通用评测密钥、固定 provider/model 与数据外发确认；本地 call/token/time 限制只是停止阈值，不是费用硬上限。
 - `PAI.md` 是 TaoPlanAgent 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人/会变化的经验继续用 `/save` 长期记忆。
 - 下一步：OAuth / sampling / recovery 作为后续 MCP 增强
 - Banner 版本：`v16.1.0`，Maven 产物：`tao-plan-agent-1.0-SNAPSHOT.jar`（两者不一致是正常状态）
+
+阶段 3c 新增 10 个 mock-only 稳健性案例，冻结矩阵共 30 个自有案例、90 条三模式记录（71 适用、19 不适用）。覆盖真实 Agent 自动压缩（8k 窗口）、摘要失败历史保留、进程内 MCP 调用故障/未注册回退、Reviewer 重试和分阶段预算。grader 验证实际请求/工具事件/重试反馈/调用数及无副作用；mock 的 `exchanges.json` / `compaction.json` 为脱敏独立证据，live 不捕获。Reviewer 连续三次拒绝后现标记步骤 FAILED，保留执行结果及拒绝原因，阻断依赖步骤并输出失败 trace；`team-review-retry-exhausted` 保持 ERROR/AGENT_ERROR，由专用 grader 验证后判 PASS。预算预期停止保持 budget_exceeded/PASS，runStatus 与 evalVerdict 独立。既有 Reviewer I/O 失败处理未改。真实 MCP 启动/传输、工具超时/取消、公共基准、真实模型质量/费用及 OS 沙箱不在本批。
 
 ## 运行前提
 

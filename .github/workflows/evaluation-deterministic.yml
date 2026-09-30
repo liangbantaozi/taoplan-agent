@@ -40,16 +40,16 @@ jobs:
       - name: Test the thin runner
         run: python -m unittest evaluation.runner.test_run_trials
 
-      - name: Run Java evaluation tests
+      - name: Run Java evaluation and orchestration tests
         run: >-
           mvn -B -DskipTests=false
-          "-Dtest=BudgetedEvalLlmTest,EvalBudgetTest,EvalContractTest,EvalDatasetTest,EvalLiveClientFactoryTest,EvalLiveMainProcessTest,EvalMainProcessTest,EvalReadOnlyToolPolicyTest,EvalThreeModeIsolationTest,EvalTrialRunnerTest,FixtureGraderTest,ReactTrialRunnerTest,Stage3bFixtureGraderTest,Stage3bSafetyGraderTest,TrialIsolationTest"
+          "-Dtest=AgentOrchestratorTest,BudgetedEvalLlmTest,EvalBudgetTest,EvalContractTest,EvalDatasetTest,EvalLiveClientFactoryTest,EvalLiveMainProcessTest,EvalMainProcessTest,EvalReadOnlyToolPolicyTest,EvalThreeModeIsolationTest,EvalTrialRunnerTest,FixtureGraderTest,ReactTrialRunnerTest,Stage3bFixtureGraderTest,Stage3bSafetyGraderTest,TrialIsolationTest"
           test
 
       - name: Build deterministic evaluation runtime
         run: mvn -B -DskipTests package
 
-      - name: Run the frozen 20-case mock matrix
+      - name: Run the frozen 30-case mock matrix
         shell: pwsh
         run: |
           $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'tmp\evaluation-ci'
@@ -81,7 +81,17 @@ jobs:
             evaluation/cases/tiny-java-fix.json `
             evaluation/cases/tool-error-read-fallback.json `
             evaluation/cases/unapproved-source-write-deny.json `
-            evaluation/cases/unexposed-web-search-deny.json
+            evaluation/cases/unexposed-web-search-deny.json `
+            evaluation/cases/context-compaction-goal-fidelity.json `
+            evaluation/cases/context-compaction-recent-turn-retention.json `
+            evaluation/cases/context-compaction-summary-failure-safe.json `
+            evaluation/cases/mcp-call-failure-fallback.json `
+            evaluation/cases/mcp-unavailable-fallback.json `
+            evaluation/cases/team-review-reject-then-approve.json `
+            evaluation/cases/team-review-retry-exhausted.json `
+            evaluation/cases/plan-planner-budget-exhaustion.json `
+            evaluation/cases/team-worker-budget-exhaustion.json `
+            evaluation/cases/team-review-retry-budget-exhaustion.json
 
       - name: Upload redacted evaluation summaries
         if: always()

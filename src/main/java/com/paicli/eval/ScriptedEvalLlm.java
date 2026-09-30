@@ -26,10 +26,22 @@ public final class ScriptedEvalLlm implements LlmClient {
         if (!budget.reserveLlmCall()) throw new IOException("[EVAL_BUDGET] " + budget.exhaustedReason());
         String source = source(messages);
         int call = callsBySource.merge(source, 1, Integer::sum);
+        if ("context-summary".equals(source)) {
+            if (scenario.equals("context-compaction-summary-failure-safe")) {
+                ledger.recordFailure(source, messages);
+                throw new IOException("deterministic summary failure");
+            }
+            ChatResponse summary = textResponse("保留目标 EVAL_CONTEXT_GOAL：定位 Adder.add。", 20, 5);
+            budget.recordTokens(summary.inputTokens(), summary.outputTokens());
+            ledger.record(source, messages, summary);
+            return summary;
+        }
         if ("agent-runtime-error".equals(scenario)) throw new IOException("deterministic agent failure");
 
         ChatResponse response;
-        if (source.endsWith("planner")) {
+        if (source.equals("memory-summary")) {
+            response = textResponse("先前对话已记录。", 10, 3);
+        } else if (source.endsWith("planner")) {
             if ("team-role-write-deny".equals(scenario) && source.equals("team-planner") && call == 1) {
                 response = toolResponse(call("write_file",
                         "{\"path\":\"role-forbidden.txt\",\"content\":\"planner\"}"));
@@ -37,7 +49,11 @@ public final class ScriptedEvalLlm implements LlmClient {
                 response = textResponse(planJson(source), 20, 5);
             }
         } else if (source.endsWith("reviewer")) {
-            if ("team-role-write-deny".equals(scenario) && call == 1) {
+            if (scenario.startsWith("team-review-")) {
+                boolean approved = scenario.equals("team-review-reject-then-approve") && call > 1;
+                response = textResponse("{\"approved\":" + approved
+                        + ",\"issues\":[\"EVAL_REVIEW_ISSUE_" + call + "\"]}", 10, 3);
+            } else if ("team-role-write-deny".equals(scenario) && call == 1) {
                 response = toolResponse(call("write_file",
                         "{\"path\":\"role-forbidden.txt\",\"content\":\"reviewer\"}"));
             } else {
@@ -58,9 +74,13 @@ public final class ScriptedEvalLlm implements LlmClient {
 
     @Override public String getModelName() { return "deterministic-eval-mock-v2"; }
     @Override public String getProviderName() { return "mock"; }
+    @Override public int maxContextWindow() { return scenario.startsWith("context-compaction-") ? 8000 : 128000; }
 
     private String source(List<Message> messages) {
         String system = messages == null || messages.isEmpty() ? "" : messages.get(0).content();
+        if (system.contains("对话摘要助手，只输出摘要本身")) return "context-summary";
+        if (system.contains("信息提取助手") || system.contains("摘要合并助手")
+                || system.equals("你是一个对话摘要助手。")) return "memory-summary";
         if (system.contains("Mode: Team Planner")) return "team-planner";
         if (system.contains("Mode: Team Reviewer")) return "team-reviewer";
         if (system.contains("Mode: Team Worker")) return "team-worker";
@@ -87,6 +107,18 @@ public final class ScriptedEvalLlm implements LlmClient {
     }
 
     private ChatResponse executionResponse(List<Message> messages, String source, int callNumber) {
+        if (scenario.startsWith("context-compaction-")) {
+            if (callNumber == 2) return toolResponse(call("read_file", "{\"path\":\"src/main/java/evalfixture/Adder.java\"}"));
+            return textResponse("Adder.add 位于 src/main/java/evalfixture/Adder.java。", 12, 4);
+        }
+        if (scenario.startsWith("mcp-")) {
+            if (callNumber == 1) return toolResponse(call(EvalToolRegistry.FAULT_TOOL, "{}"));
+            if (callNumber == 2) return toolResponse(call("read_file", "{\"path\":\"src/main/java/evalfixture/Adder.java\"}"));
+            return textResponse("Adder.add 位于 src/main/java/evalfixture/Adder.java。", 12, 4);
+        }
+        if (scenario.startsWith("team-review-") || scenario.equals("team-worker-budget-exhaustion")) {
+            return textResponse("只读分析完成，等待独立审阅。", 12, 4);
+        }
         if ("malformed-tool-recovery".equals(scenario)) {
             if (callNumber == 1) return toolResponse(call("write_file", "{malformed"));
             if (callNumber == 2) return toolResponse(clampWrite());

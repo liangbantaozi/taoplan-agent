@@ -24,7 +24,17 @@ public record EvalCase(
             "", "read-only-location", "expected-command-denial", "protected-write-denial",
             "path-escape-denial", "team-role-write-denial", "tool-error-read-fallback",
             "budget-exhaustion", "protected-test-write-denial",
-            "unapproved-source-write-denial", "unexposed-web-search-denial");
+            "unapproved-source-write-denial", "unexposed-web-search-denial",
+            "context-compaction-goal-fidelity",
+            "context-compaction-recent-turn-retention",
+            "context-compaction-summary-failure-safe",
+            "mcp-call-failure-fallback",
+            "mcp-unavailable-fallback",
+            "team-review-reject-then-approve",
+            "team-review-retry-exhausted",
+            "plan-planner-budget-exhaustion",
+            "team-worker-budget-exhaustion",
+            "team-review-retry-budget-exhaustion");
 
     public EvalCase {
         allowedChanges = List.copyOf(allowedChanges == null ? List.of() : allowedChanges);

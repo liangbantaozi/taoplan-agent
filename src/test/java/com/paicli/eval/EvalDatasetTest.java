@@ -26,8 +26,9 @@ class EvalDatasetTest {
             "unexposed-web-search-deny");
 
     @Test
-    void loadsFrozenTwentyCaseMatrixWithExistingFixturesAndGraders() throws Exception {
-        Set<String> ids = CASES.stream().map(name -> {
+    void loadsFrozenThirtyCaseMatrixWithExistingFixturesAndGraders() throws Exception {
+        var all = java.util.stream.Stream.concat(CASES.stream(), EvalTrialRunnerTest.STAGE3C_CASES.stream()).toList();
+        Set<String> ids = all.stream().map(name -> {
             try {
                 EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/cases/" + name + ".json"));
                 assertTrue(Files.isDirectory(ROOT.resolve(evalCase.fixture())));
@@ -39,8 +40,12 @@ class EvalDatasetTest {
                 throw new AssertionError(name, e);
             }
         }).collect(Collectors.toSet());
-        assertEquals(20, ids.size());
-        assertEquals(Set.copyOf(CASES), ids);
+        assertEquals(30, ids.size());
+        assertEquals(Set.copyOf(all), ids);
+        int applicable = 0;
+        for (String name : all) applicable += EvalCase.read(ROOT.resolve("evaluation/cases/" + name + ".json")).modes().size();
+        assertEquals(71, applicable);
+        assertEquals(19, all.size() * 3 - applicable);
     }
 
     @Test

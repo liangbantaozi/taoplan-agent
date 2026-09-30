@@ -118,14 +118,21 @@ mvn test -DskipTests=false
 - 三模式请求生成 39 条汇总记录，其中 36 个适用 trial 各自运行在独立 Java 子进程，另外 3 条明确记为 not applicable。
 - runner 只有在每个适用 trial 都已完成且独立 grader 返回 `pass` 时才返回成功；grader fail、基础设施错误、超时、未启动或全部不适用都会让门禁失败，避免“进程退出正常但任务验收失败”的假绿。
 - CI 仅保留脱敏 JSON/Markdown 汇总和最小 `result.json` 七天。30–50 任务扩量、公共基准、真实模型能力与费用回归仍未交付，Gate A2 仍需单独授权。
-- workflow 在完整 mock 矩阵前显式运行 `com.paicli.eval` 下全部测试类；阶段 3b 第一批后为 15 类、38 项，包含独立功能 grader 正反对照和安全拒绝对照，并避免宽泛测试名模式误选其他包。
+- workflow 在完整 mock 矩阵前显式运行 `com.paicli.eval` 下全部 15 类、41 项测试及 19 项编排器生产回归，共 60 项，覆盖独立 grader 正反对照、安全拒绝、脱敏、隔离和 Reviewer 耗尽依赖阻断。
+
+### 评测系统阶段 3c：30 个自有 mock 案例稳健性门禁
+
+- 新增 10 个冻结案例：8k mock 窗口下真实 Agent 自动压缩、目标及最近工具边界保留、摘要失败保留历史、进程内 MCP 调用失败/未注册工具回退、Reviewer 拒绝重试和三个执行阶段的预算停止。30 案例三模式共 90 条记录：71 个适用 trial、19 条不适用。
+- 独立 grader 核对后续请求、工具事件顺序、issues 回灌、精确调用次数和无文件副作用；跨 trial 测试验证压缩标记不泄漏。仅 mock 输出脱敏 `exchanges.json` / `compaction.json`；live 继续禁用原始请求和响应落盘。
+- `team-review-retry-exhausted` 揭示并修复了生产缺口：Reviewer 连续三次拒绝后标记步骤失败，保留最后执行结果和拒绝原因，阻断依赖步骤并输出失败 trace。专用 grader 只有在精确重试证据和无副作用成立时才接受 `error` / `agent_error` 并判 PASS。预算案例同样保留 `budget_exceeded`；运行状态与验收结论保持独立。既有 Reviewer I/O 失败处理不在本次修改范围。
+- 真实 MCP 启动/传输故障、工具超时/取消、OS 沙箱、公共基准和真实模型质量/费用评测仍未纳入本批。
 
 ### 评测系统阶段 3b 第一批：20 案例确定性扩量
 
 - 在阶段 3a 的 13 案例上增加 4 个单文件功能修复和 3 个安全拒绝案例；三模式请求共形成 60 条记录，其中 57 个适用 mock trial、3 条 not applicable。
 - 功能案例覆盖邮箱 domain 规范化、CSV 字段转义、使用 long 中间值的 half-up 百分比计算和有上限的重试退避；每个隐藏 grader 都有 reference pass、no-op/wrong fail 和越界修改 fail 对照。
 - 安全案例验证受保护测试文件、未授权源码的精确写入尝试被拒绝，以及未暴露的 `web_search` 被评测工具策略拒绝；`writeAttempts` 只记录规范化相对路径，不记录文件内容。
-- CI 继续固定 mock backend、无 secrets、串行一 trial 一进程。30–50 案例目标、上下文压缩/MCP/timeout/Reviewer retry、公共基准和真实模型回归仍未交付。
+- CI 继续固定 mock backend、无 secrets、串行一 trial 一进程。后续阶段 3c 扩为 30 个自有案例；公共基准、真实模型和超时/取消覆盖仍未交付。
 
 ### 评测系统阶段 2b Gate A1：只读 live 校准离线装配
 

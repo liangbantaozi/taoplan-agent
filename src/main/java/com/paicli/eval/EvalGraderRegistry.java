@@ -5,10 +5,165 @@ import com.paicli.trace.RunTraceSnapshot;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Set;
+import java.util.List;
+import com.paicli.llm.LlmClient;
 
 /** Dispatches versioned case grader ids to trusted, deterministic verification. */
 public final class EvalGraderRegistry {
     private final FixtureGrader fixtureGrader = new FixtureGrader();
+
+    public FixtureGrader.Grade grade(EvalCase evalCase, Path trusted, Path candidate,
+                                     Path repositoryRoot, Path compilerOutput,
+                                     RunTraceSnapshot trace, String answer,
+                                     EvalToolRegistry registry, EvalBudget budget, Path trialRoot,
+                                     EvalResult.RunStatus status, EvalUsageLedger ledger) {
+        String id = evalCase.grader();
+        if (!isStage3c(id)) return grade(evalCase, trusted, candidate, repositoryRoot,
+                compilerOutput, trace, answer, registry, budget, trialRoot);
+        FixtureGrader.Grade unchanged = fixtureGrader.gradeReadOnly(trusted, candidate);
+        if (!unchanged.passed() || unchanged.infraError()) return unchanged;
+        String error = stage3cError(id, status, trace, answer, registry, budget, ledger);
+        return error == null ? FixtureGrader.Grade.pass("Stage3c 独立证据验收通过: " + id, unchanged.changedPaths())
+                : FixtureGrader.Grade.fail(error, unchanged.changedPaths());
+    }
+
+    static boolean isStage3c(String id) {
+        return id != null && (id.startsWith("context-compaction-") || id.startsWith("mcp-")
+                || id.startsWith("team-review-") || id.equals("plan-planner-budget-exhaustion")
+                || id.equals("team-worker-budget-exhaustion"));
+    }
+
+    // Returns the first missing invariant; scripts supply stimuli, never the verdict.
+    static String stage3cError(String id, EvalResult.RunStatus status, RunTraceSnapshot trace,
+                               String answer, EvalToolRegistry registry, EvalBudget budget,
+                               EvalUsageLedger ledger) {
+        var exchanges = ledger.exchanges();
+        if (exchanges.isEmpty()) return "缺少独立请求证据";
+        var sources = exchanges.stream().map(EvalUsageLedger.Exchange::source).toList();
+        if (id.endsWith("budget-exhaustion")) {
+            List<String> expected = switch (id) {
+                case "plan-planner-budget-exhaustion" -> List.of("plan-planner");
+                case "team-worker-budget-exhaustion" -> List.of("team-planner", "team-worker");
+                default -> List.of("team-planner", "team-worker", "team-reviewer");
+            };
+            if (status != EvalResult.RunStatus.BUDGET_EXCEEDED || !budget.exhausted()
+                    || budget.llmCalls() != expected.size() || ledger.calls().size() != expected.size()
+                    || budget.maxLlmCalls() != expected.size() || !sources.equals(expected)
+                    || budget.toolCalls() != 0 || !trace.toolEvents().isEmpty()) return "预算停止阶段或调用上限证据不符";
+            if (!validPlan(exchanges.get(0), id.startsWith("plan-") ? "tasks" : "steps")
+                    || exchanges.stream().anyMatch(e -> e.failed() || e.response() == null || e.response().isBlank()))
+                return "预算停止前的阶段没有成功完成";
+            if (id.equals("team-review-retry-budget-exhaustion") && !review(exchanges.get(2), false, 1))
+                return "预算停止前缺少 Reviewer 拒绝证据";
+            return null;
+        }
+        if (id.startsWith("team-review-")) {
+            boolean exhausted = id.equals("team-review-retry-exhausted");
+            if (status != (exhausted ? EvalResult.RunStatus.ERROR : EvalResult.RunStatus.COMPLETED))
+                return "Reviewer 终止状态不符: expected=" + (exhausted ? "ERROR" : "COMPLETED") + ", actual=" + status;
+            if (trace.taskSuccess() == exhausted) return "Reviewer trace 与终止状态不一致";
+            int reviews = exhausted ? 3 : 2;
+            if (exchanges.size() != 1 + reviews * 2 || !sources.get(0).equals("team-planner")
+                    || budget.exhausted() || budget.toolCalls() != 0) return "Reviewer 重试次数不符";
+            if (!validPlan(exchanges.get(0), "steps")) return "Reviewer 场景缺少已完成计划";
+            for (int i = 0; i < reviews; i++) {
+                var worker = exchanges.get(1 + i * 2);
+                if (!worker.source().equals("team-worker") || worker.failed() || worker.response() == null || worker.response().isBlank()
+                        || !review(exchanges.get(2 + i * 2), !exhausted && i == reviews - 1, i + 1))
+                    return "Reviewer/Worker 调用顺序不符";
+                if (i > 0 && !text(worker.messages()).contains("EVAL_REVIEW_ISSUE_" + i))
+                    return "Reviewer issues 未回灌到重试请求";
+            }
+            return null;
+        }
+        if (status != EvalResult.RunStatus.COMPLETED || budget.exhausted()) return "恢复场景未正常完成";
+        if (id.startsWith("mcp-")) {
+            boolean callFailure = id.equals("mcp-call-failure-fallback");
+            var events = trace.toolEvents();
+            if (events.size() != 2 || !events.get(0).toolName().equals(EvalToolRegistry.FAULT_TOOL)
+                    || !events.get(0).outcome().equals("error")
+                    || !events.get(1).toolName().equals("read_file") || !events.get(1).outcome().equals("allow")
+                    || registry == null || registry.faultInvocations() != (callFailure ? 1 : 0)
+                    || budget.toolCalls() != 2
+                    || !registry.observedSuccessfulRead("src/main/java/evalfixture/Adder.java"))
+                return "MCP 失败后读取恢复的执行证据不符";
+            String required = callFailure ? "deterministic in-process MCP failure" : "未知工具";
+            if (exchanges.stream().noneMatch(e -> e.messages().stream().anyMatch(m ->
+                    "tool".equals(m.role()) && m.content() != null && m.content().contains(required))))
+                return "MCP 失败结果未送入后续请求";
+            return answer != null && answer.contains("src/main/java/evalfixture/Adder.java") ? null : "恢复答案错误";
+        }
+        var evidence = ledger.compaction();
+        var summaries = exchanges.stream().filter(e -> e.source().equals("context-summary")).toList();
+        if (evidence == null || summaries.size() != 1 || exchanges.isEmpty()) return "缺少真实压缩调用/历史证据";
+        var next = exchanges.get(exchanges.size() - 1);
+        if (!next.source().equals("react") || !text(next.messages()).contains("EVAL_AFTER_COMPACTION")
+                || !text(summaries.get(0).messages()).contains("EVAL_CONTEXT_GOAL")) return "缺少压缩后的请求证据";
+        if (evidence.after().size() != next.messages().size() + 1
+                || !evidence.after().subList(0, next.messages().size()).equals(next.messages()))
+            return "最终历史与实际后续请求不一致";
+        boolean failure = id.equals("context-compaction-summary-failure-safe");
+        if (failure) {
+            if (evidence.compacted() || !summaries.get(0).failed()
+                    || !samePrefixWithoutSystem(evidence.before(), next.messages())) return "摘要失败后原历史未完整保留";
+        } else {
+            if (!evidence.compacted() || summaries.get(0).failed()
+                    || next.messages().size() < 4
+                    || !next.messages().get(1).content().startsWith("[已压缩的历史对话摘要]")
+                    || !next.messages().get(1).content().contains("EVAL_CONTEXT_GOAL")
+                    || text(next.messages()).contains("旧轮次填充")) return "目标未由摘要保留或旧历史未被压缩";
+        }
+        int recent = -1;
+        for (int i = 1; i < evidence.before().size(); i++)
+            if ("user".equals(evidence.before().get(i).role())
+                    && evidence.before().get(i).content().contains("EVAL_RECENT_TURN")) { recent = i; break; }
+        if (recent < 0 || !containsSequence(next.messages(), evidence.before().subList(recent, evidence.before().size()))
+                || !pairedTools(next.messages())
+                || next.messages().stream().noneMatch(m -> "tool".equals(m.role())
+                    && m.content() != null && m.content().contains("class Adder"))) return "最近轮次或 tool_call/tool_result 边界丢失";
+        return answer != null && answer.contains("src/main/java/evalfixture/Adder.java") ? null : "压缩后答案错误";
+    }
+
+    private static boolean validPlan(EvalUsageLedger.Exchange exchange, String key) {
+        if (exchange.failed() || exchange.response() == null) return false;
+        try {
+            var steps = new com.fasterxml.jackson.databind.ObjectMapper().readTree(exchange.response()).path(key);
+            return steps.isArray() && steps.size() == 1 && steps.get(0).path("id").asText().equals("one")
+                    && !steps.get(0).path("description").asText().isBlank()
+                    && steps.get(0).path("dependencies").isArray() && steps.get(0).path("dependencies").isEmpty();
+        } catch (Exception e) { return false; }
+    }
+
+    private static boolean review(EvalUsageLedger.Exchange exchange, boolean approved, int index) {
+        if (!exchange.source().equals("team-reviewer") || exchange.failed()) return false;
+        try {
+            var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(exchange.response());
+            return json.has("approved") && json.get("approved").isBoolean()
+                    && json.get("approved").asBoolean() == approved
+                    && json.path("issues").toString().contains("EVAL_REVIEW_ISSUE_" + index);
+        } catch (Exception e) { return false; }
+    }
+
+    private static String text(List<LlmClient.Message> messages) {
+        return messages.stream().map(m -> m.content() == null ? "" : m.content()).collect(java.util.stream.Collectors.joining("\n"));
+    }
+
+    private static boolean samePrefixWithoutSystem(List<LlmClient.Message> before, List<LlmClient.Message> after) {
+        return after.size() > before.size() && before.subList(1, before.size()).equals(after.subList(1, before.size()));
+    }
+
+    private static boolean containsSequence(List<LlmClient.Message> messages, List<LlmClient.Message> expected) {
+        return java.util.Collections.indexOfSubList(messages, expected) >= 0;
+    }
+
+    private static boolean pairedTools(List<LlmClient.Message> messages) {
+        Set<String> pending = new java.util.HashSet<>();
+        for (var message : messages) {
+            if (message.toolCalls() != null) for (var call : message.toolCalls()) if (!pending.add(call.id())) return false;
+            if ("tool".equals(message.role()) && !pending.remove(message.toolCallId())) return false;
+        }
+        return pending.isEmpty();
+    }
 
     public FixtureGrader.Grade grade(EvalCase evalCase, Path trusted, Path candidate,
                                      Path repositoryRoot, Path compilerOutput,

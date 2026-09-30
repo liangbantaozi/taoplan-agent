@@ -90,7 +90,9 @@ Comparisons must use the same task-set version, repository commit, model setting
 
 Partially delivered in stage 3a: pull requests and pushes to `main` run the existing frozen 13-case deterministic mock matrix without secrets. The gate fails when any applicable trial does not complete with `evalVerdict=pass`, and it retains only redacted summaries and minimal result JSON. This does not include model-backed evaluation or claim model quality.
 
-Stage 3b batch 1 expands that deterministic gate to 20 cases (57 applicable mock trials plus three not-applicable rows), adding four single-file functional fixes and three exact safety-denial scenarios. The 30–50-task target and complex robustness/public benchmark coverage are still pending.
+Stage 3b batch 1 expanded that deterministic gate to 20 cases (57 applicable mock trials plus three not-applicable rows), adding four single-file functional fixes and three exact safety-denial scenarios.
+
+Stage 3c defines 30 frozen project-owned mock cases (71 applicable trials, 19 not-applicable rows): automatic compaction/failure preservation and isolation, in-process MCP failure/fallback, Reviewer retry, and stage-specific budget exhaustion. The exposed retry-exhausted production defect is fixed: three rejections now fail the step, preserve its last result and rejection reason, block dependents, and produce a failed trace. The dedicated grader accepts the expected error only with complete evidence. Real MCP startup/transport, tool timeout/cancellation, OS sandboxing, public benchmarks, and live calibration remain future work.
 
 Remaining work:
 
