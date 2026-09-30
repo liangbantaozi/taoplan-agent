@@ -352,6 +352,8 @@ Stage 3c also fixes the production defect exposed by `team-review-retry-exhauste
 
 Public-benchmark plumbing now includes a separate model-free `google__gson-2479` gold-control pilot. `PublicBenchmarkMain` runs its prepared verifier image with networking disabled, enforces timeout and disk-growth evidence, and requires three selected tests to actually execute and pass; `Tests run: 0` cannot pass. This validates local container/verifier integration only. It is not an Agent run, full SWE-bench score, or live-model quality/cost result; details are in `docs/evaluation-public-benchmark-subset.md`.
 
+The same pilot also accepts an explicitly supplied patch in `mock-candidate` mode. The candidate patch and hidden test patch are separate read-only mounts, and the verifier command does not mount `gold.patch`. The passing local mock candidate is a labelled gold-equivalent calibration artifact with zero model calls, not an Agent result.
+
 Phase 2b Gate A1 adds offline-only scaffolding for a future three-trial read-only live calibration. Mock remains the default. Live mode is fail-closed, accepts only the read-only location case, exposes and executes only `read_file`, passes an allowlisted child environment, and does not persist raw live requests, responses, or full traces. Gate A2 network calls are not authorized. Local call/token/time limits are stop thresholds and must not be represented as a hard billing cap; a verified provider-side spending limit is still required.
 
 Planned work and known boundaries are tracked in [ROADMAP.md](ROADMAP.md). The comprehensive implementation history and advanced configuration examples remain available in the [Chinese README](README.zh-CN.md).

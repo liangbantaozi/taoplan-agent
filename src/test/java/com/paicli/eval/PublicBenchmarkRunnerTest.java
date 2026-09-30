@@ -62,7 +62,7 @@ class PublicBenchmarkRunnerTest {
         assertEquals("docker", command.get(0));
         assertTrue(command.contains("--rm"));
         assertTrue(command.contains("none"));
-        assertTrue(command.stream().anyMatch(value -> value.endsWith("gold.patch:/gold.patch:ro")));
+        assertTrue(command.stream().anyMatch(value -> value.endsWith("gold.patch:/solution.patch:ro")));
         assertTrue(command.stream().anyMatch(value -> value.endsWith("test.patch:/test.patch:ro")));
         assertFalse(String.join(" ", command).contains("eval.sh"));
     }
@@ -76,6 +76,29 @@ class PublicBenchmarkRunnerTest {
         });
         assertThrows(IllegalArgumentException.class, () -> runner.run(task, temp.resolve("work-reject"),
                 "pilot-image", Duration.ofSeconds(5), 1024));
+    }
+
+    @Test
+    void mockCandidateUsesSeparateReadOnlySolutionPatch() throws Exception {
+        Path task = taskDir();
+        Path candidate = temp.resolve("captured-candidate.patch");
+        Files.writeString(candidate, "candidate", StandardCharsets.UTF_8);
+        String passBlock = "Running com.google.gson.GsonBuilderTest\n"
+                + "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n";
+        PublicBenchmarkRunner runner = new PublicBenchmarkRunner((command, timeout) -> {
+            assertTrue(command.stream().anyMatch(value ->
+                    value.endsWith("captured-candidate.patch:/solution.patch:ro")));
+            assertFalse(command.stream().anyMatch(value -> value.contains("gold.patch")));
+            return new PublicBenchmarkRunner.CommandResult(0, false, passBlock.repeat(3));
+        });
+
+        EvalResult result = runner.run(task, temp.resolve("work-candidate"), "pilot-image",
+                Duration.ofSeconds(5), 1024 * 1024,
+                PublicBenchmarkRunner.Mode.MOCK_CANDIDATE, candidate);
+
+        assertEquals("public-mock-candidate", result.mode());
+        assertEquals(EvalResult.EvalVerdict.PASS, result.evalVerdict());
+        assertTrue(result.reason().startsWith("mock candidate passed"));
     }
 
     private Path taskDir() throws Exception {

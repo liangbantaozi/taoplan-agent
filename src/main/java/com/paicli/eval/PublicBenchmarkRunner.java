@@ -37,9 +37,16 @@ public final class PublicBenchmarkRunner {
 
     public EvalResult run(Path taskDir, Path workDir, String image,
                           Duration timeout, long diskWarningBytes) throws Exception {
-        validateInputs(taskDir, workDir, image, timeout, diskWarningBytes);
+        return run(taskDir, workDir, image, timeout, diskWarningBytes, Mode.GOLD, null);
+    }
+
+    public EvalResult run(Path taskDir, Path workDir, String image,
+                          Duration timeout, long diskWarningBytes,
+                          Mode mode, Path candidatePatch) throws Exception {
+        validateInputs(taskDir, workDir, image, timeout, diskWarningBytes, mode, candidatePatch);
         Files.createDirectories(workDir);
-        Path runDir = workDir.resolve("results").resolve(TASK_ID + "-gold-" + RUN_ID.format(Instant.now()));
+        Path runDir = workDir.resolve("results").resolve(
+                TASK_ID + "-" + mode.id() + "-" + RUN_ID.format(Instant.now()));
         Files.createDirectories(runDir);
         Path log = runDir.resolve("verifier.log");
         Path resultFile = runDir.resolve("result.json");
@@ -48,9 +55,10 @@ public final class PublicBenchmarkRunner {
 
         CommandResult command;
         try {
-            command = executor.execute(dockerCommand(taskDir, image), timeout);
+            Path solutionPatch = mode == Mode.GOLD ? taskDir.resolve("gold.patch") : candidatePatch;
+            command = executor.execute(dockerCommand(taskDir, solutionPatch, image), timeout);
         } catch (Exception e) {
-            EvalResult result = result(runDir, EvalResult.RunStatus.ERROR,
+            EvalResult result = result(runDir, mode, EvalResult.RunStatus.ERROR,
                     EvalResult.EvalVerdict.NOT_EVALUATED, EvalResult.ErrorCategory.INFRA_ERROR,
                     "public benchmark infrastructure error: " + e.getMessage(), 0, false);
             Files.writeString(log, "", StandardCharsets.UTF_8);
@@ -63,20 +71,21 @@ public final class PublicBenchmarkRunner {
         boolean diskWarning = growth >= diskWarningBytes;
         EvalResult result;
         if (command.timedOut()) {
-            result = result(runDir, EvalResult.RunStatus.TIMEOUT,
+            result = result(runDir, mode, EvalResult.RunStatus.TIMEOUT,
                     EvalResult.EvalVerdict.NOT_EVALUATED, null,
                     "public benchmark verifier timed out", growth, diskWarning);
         } else {
             int executedTests = countMatches(TEST_CLASS_RUN, command.output());
             int successfulSummaries = countSuccessfulTests(command.output());
             boolean passed = command.exitCode() == 0 && executedTests == 3 && successfulSummaries >= 3;
+            String label = mode == Mode.GOLD ? "gold control" : "mock candidate";
             String reason = passed
-                    ? "gold control passed; 3/3 selected tests executed and passed"
-                    : "gold control failed; exit=" + command.exitCode()
+                    ? label + " passed; 3/3 selected tests executed and passed"
+                    : label + " failed; exit=" + command.exitCode()
                     + ", executed selected tests=" + executedTests + "/3"
                     + ", successful summaries=" + successfulSummaries;
             if (diskWarning) reason += "; disk growth warning threshold reached";
-            result = result(runDir, EvalResult.RunStatus.COMPLETED,
+            result = result(runDir, mode, EvalResult.RunStatus.COMPLETED,
                     passed ? EvalResult.EvalVerdict.PASS : EvalResult.EvalVerdict.FAIL,
                     null, reason, growth, diskWarning);
         }
@@ -96,24 +105,33 @@ public final class PublicBenchmarkRunner {
     }
 
     static List<String> dockerCommand(Path taskDir, String image) {
+        return dockerCommand(taskDir, taskDir.resolve("gold.patch"), image);
+    }
+
+    static List<String> dockerCommand(Path taskDir, Path solutionPatch, String image) {
         String root = taskDir.toAbsolutePath().normalize().toString();
+        String solution = solutionPatch.toAbsolutePath().normalize().toString();
         String script = "set -euo pipefail; cd /testbed; git config core.fileMode false; "
                 + "sed -i 's/\\r$//' gson/src/test/java/com/google/gson/GsonBuilderTest.java "
                 + "gson/src/test/java/com/google/gson/GsonTest.java; "
-                + "git apply /gold.patch; git apply /test.patch; "
+                + "git apply /solution.patch; git apply /test.patch; "
                 + "/usr/share/maven/bin/mvn test -B -T 1C -pl gson '-Dtest=com.google.gson.GsonBuilderTest#testRegisterTypeAdapterForObjectAndJsonElements'; "
                 + "/usr/share/maven/bin/mvn test -B -T 1C -pl gson '-Dtest=com.google.gson.GsonBuilderTest#testRegisterTypeHierarchyAdapterJsonElements'; "
                 + "/usr/share/maven/bin/mvn test -B -T 1C -pl gson '-Dtest=com.google.gson.GsonBuilderTest#testModificationAfterCreate'";
         return List.of("docker", "run", "--rm", "--network", "none",
-                "-v", root + "\\gold.patch:/gold.patch:ro",
+                "-v", solution + ":/solution.patch:ro",
                 "-v", root + "\\test.patch:/test.patch:ro",
                 image, "bash", "--noprofile", "--norc", "-c", script);
     }
 
     private static void validateInputs(Path taskDir, Path workDir, String image,
-                                       Duration timeout, long diskWarningBytes) {
+                                       Duration timeout, long diskWarningBytes,
+                                       Mode mode, Path candidatePatch) {
         if (!Files.isDirectory(taskDir)) throw new IllegalArgumentException("task directory not found: " + taskDir);
-        for (String required : List.of("task.yaml", "gold.patch", "test.patch")) {
+        List<String> requiredFiles = mode == Mode.GOLD
+                ? List.of("task.yaml", "gold.patch", "test.patch")
+                : List.of("task.yaml", "test.patch");
+        for (String required : requiredFiles) {
             if (!Files.isRegularFile(taskDir.resolve(required))) {
                 throw new IllegalArgumentException("missing public task file: " + required);
             }
@@ -126,6 +144,11 @@ public final class PublicBenchmarkRunner {
             throw new IllegalArgumentException("timeout must be positive");
         }
         if (diskWarningBytes <= 0) throw new IllegalArgumentException("disk warning must be positive");
+        if (mode == null) throw new IllegalArgumentException("mode must not be null");
+        if (mode == Mode.MOCK_CANDIDATE
+                && (candidatePatch == null || !Files.isRegularFile(candidatePatch))) {
+            throw new IllegalArgumentException("candidate patch not found: " + candidatePatch);
+        }
         if (workDir.toAbsolutePath().normalize().startsWith(Path.of(System.getProperty("user.home")))) {
             throw new IllegalArgumentException("public benchmark work directory must not be under user.home");
         }
@@ -142,17 +165,30 @@ public final class PublicBenchmarkRunner {
         }
     }
 
-    private static EvalResult result(Path runDir, EvalResult.RunStatus status,
+    private static EvalResult result(Path runDir, Mode mode, EvalResult.RunStatus status,
                                      EvalResult.EvalVerdict verdict, EvalResult.ErrorCategory category,
                                      String reason, long growth, boolean warning) {
         return new EvalResult(EvalResult.SCHEMA_VERSION, runDir.getFileName().toString(), TASK_ID,
-                "public-gold", status, verdict, category, reason, "public-verifier",
+                "public-" + mode.id(), status, verdict, category, reason, "public-verifier",
                 List.of(
                         new EvalResult.Evidence("verifierLog", portable(runDir.resolve("verifier.log"))),
                         new EvalResult.Evidence("diskGrowthBytes", Long.toString(growth)),
                         new EvalResult.Evidence("diskWarning", Boolean.toString(warning)),
                         new EvalResult.Evidence("modelCalls", "disabled")),
                 List.of());
+    }
+
+    public enum Mode {
+        GOLD("gold"), MOCK_CANDIDATE("mock-candidate");
+
+        private final String id;
+        Mode(String id) { this.id = id; }
+        public String id() { return id; }
+
+        static Mode parse(String value) {
+            for (Mode mode : values()) if (mode.id.equals(value)) return mode;
+            throw new IllegalArgumentException("public pilot mode must be gold or mock-candidate");
+        }
     }
 
     private static String portable(Path path) {
