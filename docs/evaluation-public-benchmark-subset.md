@@ -1,0 +1,70 @@
+# Public benchmark subset preparation
+
+Status: design and source review only. No dataset, repository, container image, or model-backed trial has been downloaded or run.
+
+## Scope
+
+The first public slice should come from the Java portion of **SWE-bench Multilingual**. It complements the project-owned deterministic cases; its results must be reported separately and must not be presented as an official full-benchmark score.
+
+Official sources reviewed on 2026-09-30:
+
+- Dataset overview and construction: <https://www.swebench.com/multilingual.html>
+- Dataset schema and access: <https://github.com/SWE-bench/SWE-bench/blob/main/docs/guides/datasets.md>
+- Evaluation quick start: <https://github.com/SWE-bench/SWE-bench/blob/main/docs/guides/quickstart.md>
+- Multilingual task environments: <https://github.com/SWE-bench/swe-bench-multilingual-tasks>
+
+The official overview lists 43 Java instances across six repositories: `google/gson` (9), `apache/druid` (5), `projectlombok/lombok` (17), `apache/lucene` (9), `reactivex/rxjava` (1), and `javaparser/javaparser` (2).
+
+## Proposed first slice
+
+Select 5 instances, subject to the reproducibility gates below:
+
+- two small-library tasks from Gson, RxJava, or JavaParser;
+- one annotation/compiler-sensitive task from Lombok;
+- one larger-build task from Lucene or Druid;
+- one additional task chosen to avoid duplicating the same repository and change shape.
+
+This is a stratified engineering sample, not a random or representative estimate of all 43 Java tasks. Instance IDs remain unfrozen until the official metadata and task environments are inspected and the baseline verifier is reproduced.
+
+## Selection and exclusion rules
+
+An instance is eligible only when all of the following are recorded:
+
+1. Exact dataset identity and revision, instance ID, repository, base commit, issue URL, and task-environment revision.
+2. Repository and benchmark/task-environment license review. Redistribution terms for source, patches, tests, and generated artifacts are recorded per instance; uncertainty excludes the instance from the first slice.
+3. The official environment builds from a clean state and reproduces the declared F2P/P2P baseline without changing the task.
+4. The task is text-only, does not require external credentials or services, and can run with network disabled after image preparation.
+5. Expected runtime and disk use fit the approved local limits. Known flaky instances are excluded; the task repository currently calls out `apache__lucene-13170` as flaky.
+6. The issue statement is sufficiently self-contained for TaoPlanAgent's existing file/search/command tools, without adding benchmark-specific hints.
+
+Prefer diversity in repository, build system, change size, and single-file versus multi-file behavior. Do not select by whether a published agent solved the task, and do not expose the gold patch to the Agent.
+
+## Execution boundary
+
+Public tasks must not be copied into the existing `evaluation/fixtures` tree or counted among the 30 project-owned mock cases. Add a separate public-dataset adapter/manifest only after the instance list is frozen.
+
+Each public trial requires:
+
+- an isolated container or equivalent OS sandbox; Git worktrees and `PathGuard` alone are insufficient;
+- a pinned repository snapshot and task environment;
+- a clean Agent workspace with the gold patch and hidden verifier unavailable to the Agent;
+- patch capture followed by independent F2P/P2P evaluation;
+- the existing `runStatus`, `evalVerdict`, `errorCategory`, budget, usage, trace, and redaction contract;
+- separate summary tables for project-owned and public results.
+
+The initial comparison should use the same five frozen instances for ReAct, Plan, and Team, with one trial per mode during plumbing validation. Repeated model-backed measurements begin only after the baseline verifier and cost controls are approved.
+
+## Required approvals before execution
+
+The following are intentionally not performed by this preparation step:
+
+- installing or relocating Docker, WSL, Harbor, Python, `uv`, or benchmark dependencies;
+- downloading repositories, datasets, task images, or dependency caches to an unapproved location;
+- running autonomous write/command tasks on the Windows host without OS isolation;
+- making live model calls or publishing/submitting results.
+
+Before those actions, confirm D-drive locations and disk budget, container/runtime availability, network and data-egress policy, and a numeric live-model cost ceiling. Official leaderboard submission is out of scope; current SWE-bench submission policy must be checked again if publication is later requested.
+
+## Next implementation checkpoint
+
+After environment approval, fetch a pinned metadata snapshot to D drive, produce a review table for all 43 Java instances, freeze five IDs and their exclusion rationale, then validate each official baseline verifier before adapting TaoPlanAgent. A failed baseline is infrastructure evidence, not an Agent failure.
