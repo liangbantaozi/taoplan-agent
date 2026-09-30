@@ -1,6 +1,7 @@
 # Public benchmark subset preparation
 
-Status: design and source review only. No dataset, repository, container image, or model-backed trial has been downloaded or run.
+Status: the model-free `google__gson-2479` plumbing pilot is integrated and its gold control passes
+offline. No Agent/model-backed public trial has been run, and no public benchmark score is claimed.
 
 ## Scope
 
@@ -54,12 +55,51 @@ Each public trial requires:
 
 The initial comparison should use the same five frozen instances for ReAct, Plan, and Team, with one trial per mode during plumbing validation. Repeated model-backed measurements begin only after the baseline verifier and cost controls are approved.
 
-## Required approvals before execution
+## Integrated plumbing pilot
 
-The following are intentionally not performed by this preparation step:
+The first adapter is deliberately limited to `google__gson-2479` and `--mode gold`. It is a verifier
+plumbing check, not an Agent capability measurement. `PublicBenchmarkMain`:
+
+- accepts only the pinned task identity and requires `task.yaml`, `gold.patch`, and `test.patch`;
+- mounts the hidden patches read-only into an ephemeral Docker container;
+- runs with `--network none` after a preparation image has cached Maven test dependencies;
+- enforces an outer timeout and records the verifier log separately;
+- requires all three selected tests to actually start and pass, so Maven's exit code cannot turn a
+  `Tests run: 0` result into a false pass;
+- records disk growth and a configurable warning threshold, defaulting to 15 GiB;
+- emits the existing result contract with mode `public-gold` and an empty LLM-call ledger.
+
+The Windows pilot required two compatibility steps in the derived task copy: the task patch files and
+the two patched Java test files are normalized to LF before `git apply`, and the runtime uses ordinary
+Maven rather than the mvnd daemon so its prepared dependency cache remains usable offline. The official
+clone, patches, test selectors, and pinned base commit are otherwise unchanged.
+
+Example after preparing `taoplan-eval/sweb-gson-2479:pilot-offline`:
+
+```powershell
+docker build -f evaluation/public/pilot/google__gson-2479/Dockerfile.offline `
+  -t taoplan-eval/sweb-gson-2479:pilot-offline `
+  D:\codextest\taoplan-eval-work\pilot\google__gson-2479-archive-fallback
+```
+
+Then run the verifier adapter:
+
+```powershell
+java -cp target/tao-plan-agent-1.0-SNAPSHOT.jar com.paicli.eval.PublicBenchmarkMain `
+  --task-dir D:\codextest\taoplan-eval-work\pilot\google__gson-2479-archive-fallback `
+  --work-dir D:\codextest\taoplan-eval-work `
+  --mode gold --timeout-seconds 600 --disk-warning-gb 15
+```
+
+The verified local run completed with `evalVerdict=pass`, all 3 selected tests executed, networking
+disabled, no model calls, and no 15 GiB disk warning. Its evidence remains under the external D-drive
+work directory and is not committed.
+
+## Required approvals before model-backed execution
+
+The following remain intentionally out of scope:
 
 - installing or relocating Docker, WSL, Harbor, Python, `uv`, or benchmark dependencies;
-- downloading repositories, datasets, task images, or dependency caches to an unapproved location;
 - running autonomous write/command tasks on the Windows host without OS isolation;
 - making live model calls or publishing/submitting results.
 
@@ -67,4 +107,7 @@ Before those actions, confirm D-drive locations and disk budget, container/runti
 
 ## Next implementation checkpoint
 
-After environment approval, fetch a pinned metadata snapshot to D drive, produce a review table for all 43 Java instances, freeze five IDs and their exclusion rationale, then validate each official baseline verifier before adapting TaoPlanAgent. A failed baseline is infrastructure evidence, not an Agent failure.
+Produce a review table for all 43 Java instances, freeze the remaining four IDs and their exclusion
+rationale, then validate each baseline verifier using the same fail-closed rules. Connecting the Agent
+workspace, capturing its candidate patch, or enabling a live provider requires a separate approval and
+cost ceiling. A failed baseline remains infrastructure evidence, not an Agent failure.

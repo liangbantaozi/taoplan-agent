@@ -1,0 +1,8 @@
+FROM taoplan-eval/sweb-gson-2479:pilot
+
+# Cache the dynamically selected Surefire provider while image preparation still has network access.
+# PublicBenchmarkMain later runs this derived image with --network none.
+RUN cd /testbed \
+    && git config core.fileMode false \
+    && /usr/share/maven/bin/mvn test -B -T 1C -pl gson \
+       '-Dtest=com.google.gson.GsonBuilderTest#testModificationAfterCreate'

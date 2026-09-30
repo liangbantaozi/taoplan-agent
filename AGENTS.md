@@ -21,6 +21,7 @@
 - 确定性 CI 在完整 mock 矩阵前显式运行 `com.paicli.eval` 下全部 15 类、41 项测试及 `AgentOrchestratorTest` 的 19 项生产回归，共 60 项；包含独立 grader 正反对照、脱敏、隔离和 Reviewer 耗尽依赖阻断验证；保持显式清单以避免宽泛模式误选其他包。
 - 评测系统阶段 3b 第一批把无密钥确定性矩阵扩为 20 案例：新增邮箱 domain、CSV 转义、half-up 百分比、重试封顶 4 个单文件功能案例，以及受保护测试写入、未授权源码写入、未暴露 web_search 3 个安全拒绝案例。三模式共有 57 个适用 mock trial 和 3 个 not-applicable 记录；精确写入证据只保留规范化相对路径，不保留内容。30–50 目标、复杂稳健性案例与公共基准仍未交付。
 - 阶段 2b Gate A1 只交付了真实 provider 校准的离线装配与 fail-closed 测试：默认 backend 仍为 mock；live 仅允许 `read-only-locate`、工具定义与执行层都只允许 `read_file`，子进程只接收最小环境变量白名单，并禁用原始请求、响应和完整 Trace 落盘。真实调用 Gate A2 尚未授权，必须同时提供显式授权环境值、通用评测密钥、固定 provider/model 与数据外发确认；本地 call/token/time 限制只是停止阈值，不是费用硬上限。
+- 公共基准已有独立的无模型 plumbing pilot：`PublicBenchmarkMain` 仅接受 `google__gson-2479` 的 gold control，使用准备好的离线 Docker 镜像、`--network none`、外层超时和磁盘增长证据，并要求 3 个选定测试真实执行且通过，禁止把 `Tests run: 0` 判为通过。它不是 Agent 运行或公开基准成绩；候选补丁执行和真实模型仍需另行授权。
 - `PAI.md` 是 TaoPlanAgent 的项目级记忆文件：启动时自动注入 system prompt，适合团队共享的长期稳定规则；个人/会变化的经验继续用 `/save` 长期记忆。
 - 下一步：OAuth / sampling / recovery 作为后续 MCP 增强
 - Banner 版本：`v16.1.0`，Maven 产物：`tao-plan-agent-1.0-SNAPSHOT.jar`（两者不一致是正常状态）
@@ -47,6 +48,7 @@ mvn test -Pquick          # 常规回归
 mvn test -Pphase16-smoke  # TUI 相关
 mvn test -Dtest=XxxTest -DskipTests=false   # 针对性
 mvn test -DskipTests=false                  # 全量回归
+java -cp target/tao-plan-agent-1.0-SNAPSHOT.jar com.paicli.eval.PublicBenchmarkMain --task-dir <D盘任务目录> --work-dir <D盘工作目录> --mode gold  # 单任务无模型公共 verifier pilot
 /init                    # 生成精简项目级记忆 PAI.md；已有文件不覆盖，/init --force 可重写
 /export                  # 导出当前 ReAct 会话为 Markdown，包含完整 system prompt
 /trace                   # 导出最近一次运行的轻量 Run Trace Debug Report 到项目 tmp/
