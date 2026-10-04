@@ -8,6 +8,47 @@ Roadmap items describe direction, not delivered functionality. Priorities may ch
 
 TaoPlanAgent currently provides ReAct, Plan-and-Execute with DAG validation, Multi-Agent Team execution, memory and context compaction, repository search and RAG, MCP integrations, role-based Skills, HITL and policy controls, Side-Git snapshots, LSP diagnostics, image input, a local Runtime API, and lightweight run traces.
 
+## Evaluation stage map (2026-10-04)
+
+The two numbering tracks are independent. “Delivered” below means the stated offline scope,
+not completed real-model capability/cost evaluation. Early 1A–1F labels retain the original
+implementation sequence; later hardening supersedes their limitations without rewriting evidence.
+
+| Track / stage | Status and delivered scope | Dependency, acceptance and authorization gate |
+| --- | --- | --- |
+| Own 2a | Delivered: 13 versioned mock cases, three adapters, budgets, independent ledger and frozen graders | Offline per-trial isolation and reconciliation; no model-quality conclusion |
+| Own 2b | Gate A1 delivered (offline fail-closed scaffolding); Gate A2 not authorized/executed | Explicit live authorization, generic eval key, fixed provider/model, data-egress confirmation and spending controls before read-only calibration; write/command trials require separate approval |
+| Own 3a | Delivered initial no-secret Windows PR gate | Applicable trials must finish with grader PASS; infra/missing/timeout block; seven-day redacted artifacts |
+| Own 3b | Batch 1 delivered: 20 cases, 57 applicable + 3 N/A records | Functional and exact safety-denial evidence; further breadth beyond the frozen set is pending |
+| Own 3c | Delivered: 30 cases, 71 applicable + 19 N/A; compaction, in-process MCP, Reviewer and budget robustness | Dedicated graders validate expected errors/stops; real MCP transport, cancellation and model quality remain outside scope |
+| Public 1A | Completed read-only Agent/verifier architecture and isolation design | Sanitized input, separate Agent/collector/verifier responsibilities; offline mock only |
+| Public 1B | Delivered pure Docker command preparation and isolation contract tests | Non-root, network none, restricted mounts/environment/resources; no Docker execution in prepare |
+| Public 1C | Delivered strict sanitized input and noninteractive mock Agent entry | Reuse real three-mode assembly; usage/trace/output contracts, scoreEligible=false; historical 24-test compatibility batch includes the 13 new tests, not 37 |
+| Public 1D | Delivered Java 17 image and three-mode offline smoke | Minimal build context, pinned source and limited image checks; historical build permission does not authorize new builds/pulls |
+| Public 1E | Delivered mock Agent → candidate patch → independent verifier plumbing | Marker is not a solution; historical successfulSelectedTests=2 was duplicate counting, retained logs show 1 pass / 2 fail |
+| Public 1F | Completed isolation-negative review and boundary documentation | Identified host Git trust and Docker-client-only timeout gaps; implementation closure follows in 1G, real checks in 1H |
+| Public 1G | Delivered trusted-image baseline file comparison and named-container lifecycle | Skip candidate .git; fixed commit; source-only patch; stop/inspect confirmation; non-score E2E |
+| Public 1H | Delivered explicit real-Docker timeout acceptance and limited hidden-material probes | Five Docker checks and separate regression batch; incomplete adversarial coverage; retained evidence is immutable |
+| Public 1I | Delivered explicit offline entry and separate outcome reporting | Own/public/Docker selections; fresh D-drive assembly; process success is not candidate PASS |
+| Public 1J | Delivered local image-ID pinning and bounded host collection | Resolve once before execution, no pull, shared verifier identity; incremental combined tree budgets; independent unit and Docker evidence in the linked checkpoint |
+| Public 1K | Delivered documentation only: finite threat scope, operator provenance record, gap dispositions and closure criteria | Retains 1J/pipeline; no new enforcement, signature verification, Docker/tests or live calls; consistency review and diff check close this stage for remaining-four-task selection review |
+| Public 1L (2026-10-05) | Offline code and 43-task selection review delivered: five pinned candidate identities, preparation/control gates, XML selector grading, multi-task/mode mapping and unbuilt image templates | 51 Java tests pass; four new tasks still lack source/license/image preparation and real baseline/gold/candidate acceptance. No new Docker run or frozen five-task score |
+| Reporting R1 (2026-10-05) | Implemented v3 run identity, observed timing/metric coverage, failure classification and read-only version comparison | Compatible case/fixture/grader/runner/configuration/environment required; candidate code may differ. Historical incomplete reports are incompatible; cost remains unknown and live evidence remains pending |
+
+### Next work and gates (remaining after offline 1L/R1)
+
+| Order | Pending work | Prerequisite and acceptance |
+| --- | --- | --- |
+| 1 | Remaining four public tasks: separately authorized preparation and runtime acceptance | 43-task review and candidate adapters are implemented. Complete licenses/dataset revisions, reviewed source scopes, local images/dependencies and provenance; freeze only after independent baseline/gold/candidate controls, then execute three-mode mock trials |
+| 2 | Task-specific provenance evidence or broader threat acceptance, when triggered | Apply 1K to new image pairs; incomplete provenance stays explicitly non-score/mock-only under operator trust, arbitrary unknown/contaminated images are deferred/rejected. Renamed/encoded material, unreachable objects, layers and races have bounded future checks for approved scope expansion, not an indefinite prerequisite to selection review |
+| 3 | Real-model calibration (2b Gate A2), then separately authorized solutions | Explicit model/key/egress/spending approval; start read-only, validate redacted accounting and stop controls; local thresholds are not billing hard caps |
+| 4 | Comparable capability/cost evidence using the R1 report tooling | Run frozen task/model/configuration repeatedly with independent graders; verify prices and record costs before claiming live results. R1 implements comparison mechanics, not capability/cost measurements |
+
+Use the [public checkpoint and evidence](docs/evaluation-public-benchmark-subset.md#image-identity-and-collection-budgets-1j)
+and [1K scope, provenance and closure policy](docs/evaluation-public-benchmark-subset.md#finite-threat-scope-and-image-provenance-policy-1k),
+plus the [offline run guide](docs/evaluation-offline-quickstart.md). Counts from different invocations must
+remain separate; no public score or real-model capability evaluation is complete.
+
 ## 1. Reproducible development setup
 
 Planned work:
@@ -88,16 +129,31 @@ Comparisons must use the same task-set version, repository commit, model setting
 
 ## 3. Evaluation-driven CI regression
 
+Stage 1I adds a thin [offline PowerShell entry](docs/evaluation-offline-quickstart.md) with explicit
+own-case, public-mock and Docker-acceptance selections. It reuses existing runners/tests, creates
+a fresh D-drive assembly POM and reports process status, candidate grading, infrastructure assertions
+and unexecuted work separately. It does not expand tasks, enable live models, or close the existing
+image-trust, reachable-history and isolation boundaries; 1J subsequently adds bounded host collection.
+
 Partially delivered in stage 3a: pull requests and pushes to `main` run the existing frozen 13-case deterministic mock matrix without secrets. The gate fails when any applicable trial does not complete with `evalVerdict=pass`, and it retains only redacted summaries and minimal result JSON. This does not include model-backed evaluation or claim model quality.
 
 Stage 3b batch 1 expanded that deterministic gate to 20 cases (57 applicable mock trials plus three not-applicable rows), adding four single-file functional fixes and three exact safety-denial scenarios.
 
-Stage 3c defines 30 frozen project-owned mock cases (71 applicable trials, 19 not-applicable rows): automatic compaction/failure preservation and isolation, in-process MCP failure/fallback, Reviewer retry, and stage-specific budget exhaustion. The exposed retry-exhausted production defect is fixed: three rejections now fail the step, preserve its last result and rejection reason, block dependents, and produce a failed trace. The dedicated grader accepts the expected error only with complete evidence. A separate Java SWE-bench Multilingual plumbing pilot now runs the pinned `google__gson-2479` gold control and a separately mounted mock-candidate control offline in Docker, rejects zero-test false passes, records timeout/disk evidence, and makes no model calls. It validates one local verifier environment and candidate-patch boundary only; the Java 17 Agent execution image, five-instance subset, Agent-produced candidates, public scores, and live calibration remain future work.
+Stage 3c defines 30 frozen project-owned mock cases (71 applicable trials, 19 not-applicable rows): automatic compaction/failure preservation and isolation, in-process MCP failure/fallback, Reviewer retry, and stage-specific budget exhaustion. The exposed retry-exhausted production defect is fixed: three rejections now fail the step, preserve its last result and rejection reason, block dependents, and produce a failed trace. The dedicated grader accepts the expected error only with complete evidence. A separate Java SWE-bench Multilingual plumbing pilot runs the pinned `google__gson-2479` controls offline in Docker and rejects zero-test false passes. Stage 1G hardens the Java 17 mock Agent pipeline: a restricted collector exports a fixed-commit baseline from the trusted verifier image, host comparison skips candidate `.git`, and uniquely named Agent/collector/verifier containers are stop/inspect-confirmed `Running=false` and retained for audit. The retained marker run changed only `GsonBuilder.java`, executed 3/3 tests, actually passed 1 and failed 2, and made zero real-provider calls; old JSON saying two successes is preserved historical duplicate-count evidence, while the current Runner counts only class-level Maven summaries. Empty/oversized change, malicious `.git`, Agent failure, and lifecycle tests are delivered. This remains non-score plumbing. Full adversarial hidden-material isolation, per-image provenance evidence and any signature-verification implementation, the other four tasks, real Agent solutions, public scores, and live calibration remain future work; the finite operator policy is documented in 1K below.
+
+Stage 1H delivered opt-in real-Docker acceptance: five tests pass for forced Agent/collector/verifier timeouts, startup and independent stop evidence, downstream blocking, limited production-permission hidden-material probes with synthetic positive controls, and fresh mock E2E completed/fail separation. A separate regression batch passes 34 tests with five Docker tests skipped by default. All 16 containers across the initial Windows quoting failure and corrected batch are stopped and retained. Reachable Git history remains exposed (1,889 commits); these probes do not establish exhaustive isolation or authorize live providers. Image provenance, broader adversarial coverage, and the remaining four tasks remain open; 1J later bounds host collection and fixes execution to locally resolved image IDs.
+
+Stage 1K delivers the finite threat-scope and operator provenance policy as documentation only,
+superseding the earlier pending policy-definition item. Provenance collection, triggered adversarial
+checks and any signature-verification implementation remain future work; no historical image is
+retroactively certified. Stage 1L now supplies the remaining-four-task selection review and offline
+adapters; per-task gates still precede preparation/runtime acceptance. Full sandbox claims and live scoring remain
+outside the accepted scope.
 
 Remaining work:
 
 - expand the frozen task set to 30–50 representative tasks;
-- add failure categories and version-to-version comparison reports;
+- collect repeated comparable runs using R1 failure categories and version-to-version reports;
 - refine the deterministic pull-request subset as the task set grows;
 - run broader model-backed evaluations on an explicit schedule or release candidate;
 - define regression thresholds for success rate, safety, latency, tokens, and tool usage;

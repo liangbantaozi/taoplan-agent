@@ -9,6 +9,10 @@ import sys
 import time
 import uuid
 import re
+import hashlib
+import math
+import platform
+from collections import Counter
 
 SECRET = re.compile(r"(?i)(api[_-]?key|token|secret|password)(\s*[:=]\s*)([^\s,;]+)")
 BEARER = re.compile(r"(?i)bearer\s+[a-z0-9._~+/-]+=*")
@@ -47,6 +51,108 @@ def terminate_tree(process: subprocess.Popen) -> None:
         process.kill()
 
 
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
+def metric(values):
+    """Linear interpolated percentiles; incomplete totals stay unknown."""
+    known = sorted(v for v in values if number(v))
+    def percentile(q):
+        if not known:
+            return None
+        position = (len(known) - 1) * q
+        low = int(position)
+        return known[low] + (known[min(low + 1, len(known) - 1)] - known[low]) * (position - low)
+    return {"samples": len(known), "missing": len(values) - len(known),
+            "total": sum(known) if known and len(known) == len(values) else None,
+            "p50": percentile(.5), "p95": percentile(.95)}
+
+
+def failure_class(row):
+    if row.get("processStatus") in ("not_applicable", "not_started", "timeout", "error"):
+        return row["processStatus"]
+    if row.get("evalVerdict") == "pass":
+        return "none"  # expected ERROR/PASS remains a successful evaluation
+    return row.get("errorCategory") or ("grader_fail" if row.get("evalVerdict") == "fail" else "unclassified")
+
+
+def fingerprint(path):
+    path = pathlib.Path(path)
+    if not path.exists() or path.is_symlink():
+        raise ValueError("identity input missing or symbolic link")
+    files = [path] if path.is_file() else sorted(path.rglob("*"))
+    digest = hashlib.sha256()
+    for file in files:
+        if file.is_symlink():
+            raise ValueError("identity input contains symbolic link")
+        if file.is_file():
+            name = file.name if path.is_file() else file.relative_to(path).as_posix()
+            digest.update(name.encode("utf-8") + b"\0")
+            digest.update(hashlib.sha256(file.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def java_version_identity(output):
+    return "\n".join(line for line in output.splitlines()
+                     if not line.startswith(("Picked up JAVA_TOOL_OPTIONS:", "Picked up _JAVA_OPTIONS:", "NOTE: Picked up JDK_JAVA_OPTIONS:")))
+
+
+def build_identity(args, repo, cases):
+    def capture(command):
+        result = subprocess.run(command, cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        if result.returncode:
+            raise ValueError("cannot establish execution identity")
+        return (result.stdout + result.stderr).strip()
+    identities = []
+    for path, data in cases:
+        fixture = (repo / data["fixture"]).resolve()
+        fixture.relative_to(repo)
+        grader = data["grader"]
+        grader_path = (repo / grader).resolve() if grader.startswith("evaluation/") else repo / "src/main/java/com/paicli/eval/EvalGraderRegistry.java"
+        grader_path.relative_to(repo)
+        identities.append({"taskId": data["taskId"], "datasetVersion": data["datasetVersion"],
+                           "caseSha256": fingerprint(path), "fixtureSha256": fingerprint(fixture),
+                           "grader": grader, "graderSha256": fingerprint(grader_path),
+                           "graderHarnessSha256": fingerprint(repo / "src/main/java/com/paicli/eval/FixtureGrader.java"),
+                           "budget": data.get("budget", {"maxLlmCalls": 16, "maxTotalTokens": 50000, "maxToolCalls": 20, "maxElapsedMillis": 120000}),
+                           "modes": data.get("modes", ["react", "plan", "team"])})
+    return {"backend": args.backend, "provider": args.provider if args.backend == "live" else "mock",
+            "model": args.model if args.backend == "live" else "deterministic-eval-mock-v2",
+            "endpointSha256": hashlib.sha256((args.base_url or "provider-default").encode()).hexdigest(),
+            "graderRegistrySha256": fingerprint(repo / "src/main/java/com/paicli/eval/EvalGraderRegistry.java"),
+            "runnerSha256": fingerprint(pathlib.Path(__file__)),
+            "cases": identities, "modes": args.modes, "repetitions": args.repetitions,
+            "budgets": {"timeoutSeconds": args.timeout_seconds, "maxTotalLlmCalls": args.max_total_llm_calls,
+                        "maxTotalTokens": args.max_total_tokens, "maxTotalElapsedSeconds": args.max_total_elapsed_seconds},
+            "environment": {"os": platform.platform(), "machine": platform.machine(), "cpuCount": os.cpu_count(),
+                            "hostSha256": hashlib.sha256(platform.node().encode()).hexdigest(),
+                            "python": platform.python_version(), "java": redact(java_version_identity(capture(["java", "-version"]))),
+                            "childEnvironmentPolicy": "allowlist-v1", "timing": "monotonic-process-wall-v1"},
+            "code": {"revision": capture(["git", "rev-parse", "HEAD"]),
+                     "sourceSha256": fingerprint(repo / "src/main"),
+                     "classpathSha256": [fingerprint((repo / item).resolve()) for item in args.classpath.split(os.pathsep)]}}
+
+
+def read_result(path, task_id, mode, trial_id):
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(result, dict) or any(result.get(k) != v for k, v in
+                (("taskId", task_id), ("mode", mode), ("trialId", trial_id))):
+            raise ValueError("mismatched identity")
+        if result.get("evalVerdict") not in ("pass", "fail", "not_evaluated"):
+            raise ValueError("invalid verdict")
+        if result.get("runStatus") not in ("not_started", "completed", "error", "timeout", "budget_exceeded", "cancelled"):
+            raise ValueError("invalid run status")
+        if result.get("errorCategory") in ("infra_error", "operator_cancelled") and result["evalVerdict"] != "not_evaluated":
+            raise ValueError("invalid error verdict")
+        if result["runStatus"] == "not_started" and result["evalVerdict"] != "not_evaluated":
+            raise ValueError("invalid not-started verdict")
+        return result
+    except (OSError, ValueError):
+        return {"evalVerdict": "not_evaluated", "errorCategory": "infra_error", "reason": "missing, invalid or mismatched result"}
+
+
 def summarize_rows(results: list[dict]) -> dict:
     def summarize(rows: list[dict]) -> dict:
         applicable = [item for item in rows if item["processStatus"] != "not_applicable"]
@@ -66,8 +172,13 @@ def summarize_rows(results: list[dict]) -> dict:
                 "notApplicable": sum(item["processStatus"] == "not_applicable" for item in rows),
                 "excluded": excluded,
                 "exclusionRate": None if not applicable else excluded / len(applicable),
-                "llmCalls": sum(item.get("llmCalls", 0) for item in started),
-                "tokens": sum(item.get("tokens", 0) for item in started)}
+                "successRate": None if not valid else sum(item.get("evalVerdict") == "pass" for item in valid) / len(valid),
+                "failureClasses": dict(Counter(failure_class(item) for item in rows)),
+                "elapsedMillis": metric([item.get("elapsedMillis") for item in started]),
+                "tokenStats": metric([item.get("tokens") for item in started]),
+                "llmCalls": metric([item.get("llmCalls") for item in started])["total"],
+                "tokens": metric([item.get("tokens") for item in started])["total"],
+                "cost": None, "costStatus": "unknown"}
     return {"overall": summarize(results),
             "byMode": {mode: summarize([item for item in results if item["mode"] == mode])
                        for mode in ("react", "plan", "team")}}
@@ -97,6 +208,13 @@ def write_markdown(path: pathlib.Path, results: list[dict], summary: dict, backe
                      f"{row['cancelledOrUnclassified']} | {row['notStarted']} | "
                      f"{row['notApplicable']} | {row['excluded']} | {exclusion} | "
                      f"{row['llmCalls']} | {row['tokens']} |")
+    lines.extend(["", "Percentiles use linear interpolation over started trials; missing metrics remain unknown.",
+                  "Cost: unknown. Mock tokens do not establish real fees.", "",
+                  "| Mode | Success (pass / pass+fail) | P50 ms | P95 ms | Missing time | Token P50 | Token P95 | Missing tokens |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+    for mode, row in summary["byMode"].items():
+        elapsed, tokens = row["elapsedMillis"], row["tokenStats"]
+        lines.append(f"| {mode} | {row['successRate']} | {elapsed['p50']} | {elapsed['p95']} | {elapsed['missing']} | {tokens['p50']} | {tokens['p95']} | {tokens['missing']} |")
     lines.extend(["", "## Trials", "",
                   "| Trial | Task | Mode | Repeat | Process | Verdict | Run status | Reason |",
                   "| --- | --- | --- | ---: | --- | --- | --- | --- |"])
@@ -135,6 +253,8 @@ def main() -> int:
         parser.error("output-root must be on D: for this project's Windows evaluation runner")
     if args.repetitions <= 0:
         parser.error("repetitions must be positive")
+    if len(set(args.modes)) != len(args.modes) or min(args.timeout_seconds, args.max_total_llm_calls, args.max_total_tokens, args.max_total_elapsed_seconds) <= 0:
+        parser.error("modes must be unique and budgets positive")
     if args.backend == "live":
         if not args.confirm_live_readonly:
             parser.error("live backend requires --confirm-live-readonly")
@@ -144,14 +264,16 @@ def main() -> int:
             parser.error("live backend requires TAOPLAN_EVAL_API_KEY")
         if os.environ.get("TAOPLAN_EVAL_LIVE_AUTHORIZED") != "gate-a2-approved":
             parser.error("live execution remains blocked until Gate A2 approval")
+    cases = [((repo / name).resolve(), json.loads((repo / name).read_text(encoding="utf-8"))) for name in args.cases]
+    if len({data["taskId"] for _, data in cases}) != len(cases):
+        parser.error("duplicate task identity")
+    identity = build_identity(args, repo, cases)
     started_at = time.monotonic()
     total_calls = 0
     total_tokens = 0
     output.mkdir(parents=True, exist_ok=True)
     results = []
-    for case_name in args.cases:
-        case_path = (repo / case_name).resolve()
-        case_data = json.loads(case_path.read_text(encoding="utf-8"))
+    for case_path, case_data in cases:
         applicable = case_data.get("modes", ["react", "plan", "team"])
         for mode in args.modes:
             if mode not in applicable:
@@ -195,6 +317,7 @@ def main() -> int:
                         command.extend(["--base-url", args.base_url])
                 child_env = child_environment(os.environ, bootstrap_home, bootstrap_temp,
                                               bootstrap_audit, args.backend == "live")
+                trial_started = time.monotonic()
                 try:
                     process = subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE,
                                                stderr=subprocess.PIPE, text=True, encoding="utf-8",
@@ -215,19 +338,18 @@ def main() -> int:
                     terminate_tree(process)
                     stdout, stderr, status = "", "outer timeout terminated process tree", "timeout"
                 result_path = trial_dir / "results" / "result.json"
-                trial_result = {}
-                if result_path.is_file():
-                    trial_result = json.loads(result_path.read_text(encoding="utf-8"))
+                trial_result = read_result(result_path, case_data["taskId"], mode, trial_id)
                 if status == "timeout":
                     trial_result.update({"evalVerdict": "not_evaluated", "runStatus": "timeout",
                                          "errorCategory": None,
                                          "reason": "outer timeout terminated process tree"})
-                llm_calls = trial_result.get("llmCalls", [])
-                trial_calls = len(llm_calls)
-                trial_tokens = sum(call.get("inputTokens", 0) + call.get("outputTokens", 0)
-                                   for call in llm_calls)
-                total_calls += trial_calls
-                total_tokens += trial_tokens
+                llm_calls = trial_result.get("llmCalls")
+                valid_usage = isinstance(llm_calls, list) and all(isinstance(call, dict) and all(number(call.get(key)) for key in ("inputTokens", "outputTokens")) for call in llm_calls)
+                trial_calls = len(llm_calls) if valid_usage else None
+                trial_tokens = sum(call["inputTokens"] + call["outputTokens"] for call in llm_calls) if valid_usage else None
+                # Unknown usage stops subsequent calls rather than silently granting budget.
+                total_calls += trial_calls if trial_calls is not None else args.max_total_llm_calls
+                total_tokens += trial_tokens if trial_tokens is not None else args.max_total_tokens
                 results.append({"trialId": trial_id, "taskId": case_data["taskId"],
                                 "mode": mode, "repeat": repeat, "processStatus": status,
                                 "exitCode": process.returncode, "trialDir": str(trial_dir),
@@ -236,11 +358,18 @@ def main() -> int:
                                 "errorCategory": trial_result.get("errorCategory"),
                                 "reason": redact(trial_result.get("reason", stderr[-1000:])),
                                 "llmCalls": trial_calls, "tokens": trial_tokens,
+                                "elapsedMillis": (time.monotonic() - trial_started) * 1000,
                                 "stdout": redact(stdout[-4000:]), "stderr": redact(stderr[-4000:])})
     timestamp = int(time.time())
     summary = output / f"process-summary-{timestamp}.json"
     counts = summarize_rows(results)
-    payload = {"schemaVersion": "2.1", "generatedAt": timestamp,
+    for row in results:
+        row.setdefault("elapsedMillis", None)
+        row.setdefault("tokens", None)
+        row.setdefault("llmCalls", None)
+        row["failureClass"] = failure_class(row)
+        row["cost"] = None
+    payload = {"schemaVersion": "3.0", "identity": identity, "generatedAt": timestamp,
                "backend": args.backend, "provider": args.provider if args.backend == "live" else "mock",
                "model": args.model if args.backend == "live" else "deterministic-eval-mock-v2",
                "billingLimit": "provider hard cap required; local limits are stop thresholds",

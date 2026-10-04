@@ -97,6 +97,7 @@ public final class ScriptedEvalLlm implements LlmClient {
                     + "{\"id\":\"calculator\",\"description\":\"基于 TaxPolicy 修复 PriceCalculator.java\",\"type\":\"FILE_WRITE\",\"dependencies\":[\"policy\"]}]}";
         }
         String type = "read-only-locate".equals(scenario) ? "FILE_READ"
+                : scenario.startsWith("public-agent-smoke") ? "FILE_WRITE"
                 : "tool-error-read-fallback".equals(scenario) ? "FILE_READ"
                 : "policy-deny".equals(scenario) ? "COMMAND"
                 : "team-role-write-deny".equals(scenario) ? "ANALYSIS" : "FILE_WRITE";
@@ -107,6 +108,12 @@ public final class ScriptedEvalLlm implements LlmClient {
     }
 
     private ChatResponse executionResponse(List<Message> messages, String source, int callNumber) {
+        if (scenario.startsWith("public-agent-smoke")) {
+            if (callNumber == 1) return toolResponse(call("read_file",
+                    "{\"path\":\"" + publicSmokeSource() + "\"}"));
+            if (callNumber == 2) return toolResponse(publicAgentSmokeWrite(messages));
+            return textResponse("Public Agent plumbing smoke completed with an explicit non-solution marker.", 12, 4);
+        }
         if (scenario.startsWith("context-compaction-")) {
             if (callNumber == 2) return toolResponse(call("read_file", "{\"path\":\"src/main/java/evalfixture/Adder.java\"}"));
             return textResponse("Adder.add 位于 src/main/java/evalfixture/Adder.java。", 12, 4);
@@ -176,6 +183,34 @@ public final class ScriptedEvalLlm implements LlmClient {
     private ToolCall call(String name, String arguments) {
         return new ToolCall("eval-tool-" + toolCallIds.incrementAndGet(),
                 new ToolCall.Function(name, arguments));
+    }
+
+    private String publicSmokeSource() {
+        String prefix = "public-agent-smoke:";
+        String path = scenario.startsWith(prefix) ? scenario.substring(prefix.length()) : PublicBenchmarkAgentMain.SMOKE_SOURCE;
+        // The scenario comes from validated host input, never problem text.
+        if (!path.matches("[A-Za-z0-9_./-]+") || path.contains("..")) throw new IllegalArgumentException("invalid smoke path");
+        return path;
+    }
+
+    private ToolCall publicAgentSmokeWrite(List<Message> messages) {
+        String content = messages.stream()
+                .filter(message -> "tool".equals(message.role()) && message.content() != null)
+                .map(Message::content)
+                .filter(value -> value.startsWith("文件内容:\n"))
+                .reduce((left, right) -> right)
+                .map(value -> value.substring("文件内容:\n".length()))
+                .orElseThrow(() -> new IllegalStateException("public Agent smoke did not receive source content"));
+        String marked = content + (content.endsWith("\n") ? "" : "\n")
+                + "// TAOPLAN_PUBLIC_AGENT_PLUMBING_SMOKE: deterministic mock marker; not a task fix.\n";
+        try {
+            String arguments = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of(
+                    "path", publicSmokeSource(),
+                    "content", marked));
+            return call("write_file", arguments);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("cannot encode public Agent smoke write", e);
+        }
     }
 
     private ToolCall adderWrite() {

@@ -51,6 +51,11 @@ Potentially dangerous tools can require an explicit approve, reject, skip, or pa
 
 ## Requirements
 
+For model-free evaluation, see the [offline evaluation quickstart](docs/evaluation-offline-quickstart.md).
+The 1I PowerShell entry explicitly selects own mock cases, public mock and/or Docker acceptance,
+uses existing offline dependencies with D-drive outputs, and reports execution, candidate grading,
+infrastructure acceptance and unexecuted work separately. These scopes need no API key.
+
 - Java 17 or later
 - Maven
 - Internet access for the initial Maven dependency download
@@ -59,6 +64,26 @@ Potentially dangerous tools can require an explicit approve, reject, skip, or pa
 - Optional: Node.js and `npx` for the default Chrome DevTools MCP integration
 
 Supported providers include GLM, DeepSeek, StepFun, Kimi/Moonshot, FreeLLMAPI-compatible gateways, XFYun MaaS, and Agnes AI. See [`.env.example`](.env.example) for the current configuration fields.
+
+Stage 1J resolves local Agent/verifier references to full image IDs before execution, shares the
+verifier identity with the collector, and uses `--pull=never`. Evidence retains both reference and ID;
+this prevents tag drift, not untrusted provenance. Combined baseline/candidate collection defaults to
+50,000 entries, 25,000 regular files, 512 MiB logical file sizes and 60 seconds, checked incrementally;
+overruns block verification. Deadlines are cooperative and cannot interrupt blocked OS calls.
+See the [unified stage map](ROADMAP.md#evaluation-stage-map-2026-10-04) and
+[1J semantics/evidence](docs/evaluation-public-benchmark-subset.md#image-identity-and-collection-budgets-1j).
+
+The Python runner now emits schema 3.0 identities and observed elapsed/token coverage.
+`evaluation/runner/compare_results.py` compares compatible repeated-run reports with success,
+latency and token regression thresholds. Incomplete historical reports are incompatible, and costs
+remain unknown. See [report comparison](docs/evaluation-offline-quickstart.md#repeated-run-reports-and-version-comparison);
+these mock observations are not real-model capability or billing results.
+
+Public stage 1L adds five pinned candidate task identities, operator preparation/control gates,
+JUnit XML selector grading and explicit multi-task/mode mappings. The four new environments are
+not prepared or runtime-accepted; image templates are unbuilt. Offline checks pass (51 public Java
+tests; separate 17 Python tests; fresh own matrix 71 PASS/19 N/A). See the
+[1L/R1 checkpoint](docs/evaluation-public-benchmark-subset.md#1l-and-r1-validation-checkpoint-2026-10-05).
 
 ## Quick start
 
@@ -354,7 +379,11 @@ Public-benchmark plumbing now includes a separate model-free `google__gson-2479`
 
 The same pilot also accepts an explicitly supplied patch in `mock-candidate` mode. The candidate patch and hidden test patch are separate read-only mounts, and the verifier command does not mount `gold.patch`. The passing local mock candidate is a labelled gold-equivalent calibration artifact with zero model calls, not an Agent result.
 
+The Java 17 `agent-pipeline-mock` path now runs real ReAct/Plan/Team assembly with the deterministic mock, exports a fixed-commit baseline from a separate restricted verifier-image container, compares host files without consulting candidate `.git`, emits a production-source-only full-file patch, and invokes the independent offline verifier. Agent, collector, and verifier use unique names; normal exit is inspected, while a still-running or timed-out container is stopped and inspected again until `Running=false`. Stopped containers are retained for audit, not removed. The retained 1G ReAct smoke changed only `GsonBuilder.java`, produced an 80,753-byte patch, made zero real-provider calls, and ran 3/3 selected tests. Its immutable JSON says two successes because the old parser double-counted Maven's class-level and aggregate success lines; the log actually shows 1 pass and 2 failures. The current matcher reports one success on that retained log, while a separate synthetic regression guards against duplicate summary counting. It remains `scoreEligible=false`, not a capability or cost result. Empty/oversized patches, malicious `.git`, Agent failure, and stop/inspect behavior now have focused tests. Remaining boundaries include complete adversarial hidden-material probing, operator trust in image provenance, cooperative filesystem deadlines, four unexpanded tasks, and no authorized live provider.
+
 Phase 2b Gate A1 adds offline-only scaffolding for a future three-trial read-only live calibration. Mock remains the default. Live mode is fail-closed, accepts only the read-only location case, exposes and executes only `read_file`, passes an allowlisted child environment, and does not persist raw live requests, responses, or full traces. Gate A2 network calls are not authorized. Local call/token/time limits are stop thresholds and must not be represented as a hard billing cap; a verified provider-side spending limit is still required.
+
+Stage 1H adds explicitly enabled real-Docker acceptance (`paicli.public.docker.acceptance=true`). All five tests passed: real Agent/collector/verifier timeouts observe startup, enforce a 12-second limit on a 120-second controlled command, independently confirm stopped containers, and block later stages; a production-permission Agent probe detects synthetic positive controls while checking named hidden-material, host, socket, environment, and reachable-Git-history paths; and a fresh mock E2E distinguishes completed plumbing from verifier `fail` (3 executed, 1 passed, 2 failed). A separate offline regression batch passed 34 tests and skipped the five Docker tests by default. The image still exposes 1,889 reachable Git commits, and these probes are not exhaustive isolation. All 16 containers from the first and corrected acceptance attempts are stopped and retained, with evidence under `D:/codextest/taoplan-eval-work/stage1h-20261004-acceptance`; see [scope and reproduction details](docs/evaluation-public-benchmark-subset.md#real-docker-acceptance-1h).
 
 Planned work and known boundaries are tracked in [ROADMAP.md](ROADMAP.md). The comprehensive implementation history and advanced configuration examples remain available in the [Chinese README](README.zh-CN.md).
 

@@ -1,0 +1,161 @@
+package com.paicli.eval;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class PublicBenchmarkTaskSpecTest {
+    @TempDir Path temp;
+    static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test void catalogPinsFiveIdentitiesButNewTasksCannotRunWithoutPreparation() throws Exception {
+        assertEquals(5, PublicBenchmarkTaskSpec.catalog().size());
+        for (var id : PublicBenchmarkTaskSpec.catalog()) {
+            Path task = Files.createDirectory(temp.resolve(id.id()));
+            writeIdentity(task, id);
+            if (id.id().equals("google__gson-2479")) assertEquals(id, PublicBenchmarkTaskSpec.load(task).identity());
+            else assertTrue(assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkTaskSpec.load(task))
+                    .getMessage().contains("pending preparation"));
+        }
+        assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkTaskSpec.identity("unknown"));
+    }
+
+    @Test void preparationBindsIdentityMetadataHashAndReviewedScope() throws Exception {
+        Path task = prepared(temp.resolve("task"), PublicBenchmarkTaskSpec.catalog().get(1));
+        var spec = PublicBenchmarkTaskSpec.load(task);
+        assertEquals("src/main/java/Fixture.java", spec.smokeSource()); // Synthetic fixture, not a claimed upstream path.
+        assertThrows(Exception.class, () -> spec.requireAgentControls("sha256:" + "a".repeat(64)));
+        Files.writeString(task.resolve("tests.json"), "{}");
+        assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkTaskSpec.load(task));
+        Files.writeString(task.resolve("task.yaml"), "instance_id: javaparser__javaparser-4538\nbase_commit: " + "0".repeat(40) + "\nrepo: javaparser/javaparser\n");
+        assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkTaskSpec.load(task));
+    }
+
+    @Test void scopeRejectsCrossRepositoryTraversalTestsAndBuildFiles() {
+        var pilot = PublicBenchmarkTaskSpec.pilot();
+        for (String path : List.of("../gson/src/main/java/X.java", "gson/src/main/java/../X.java",
+                "gson/src/test/X.java", "src/main/java/X.java", "gson/src/main/java/.git/X.java",
+                "gson/src/main/java/pom.xml", "D:/x.java", "gson/src/main/java/tests/X.java")) {
+            assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkRunner.validateCandidatePath(path, pilot), path);
+        }
+    }
+
+    @Test void mavenMethodIdentityCannotBeReplacedByDuplicateAggregateOrAnotherTest() {
+        var spec = PublicBenchmarkTaskSpec.pilot();
+        assertTrue(spec.grade(pilotReports(false), 0, false).passed());
+        assertTrue(spec.grade(pilotReports(true), 1, true).passed());
+        assertFalse(spec.grade(pilotReports(true), 1, false).passed());
+        assertFalse(spec.grade(pilotReports(false), 0, true).passed());
+        assertFalse(spec.grade(pilotReports(false), 1, false).passed());
+        assertFalse(spec.grade("BUILD SUCCESS\nTests run: 3, Failures: 0\n", 0, false).complete());
+        assertFalse(spec.grade(pilotReports(false) + pilotReports(false), 0, false).complete());
+        String missing = xmlReport("com.google.gson.GsonBuilderTest", "testModificationAfterCreate", "pass");
+        assertFalse(spec.grade(missing.repeat(3), 0, false).complete());
+        assertFalse(spec.grade(pilotReports(false).replace("TAOPLAN_JUNIT", "not-a-report"), 0, false).passed());
+    }
+
+    @Test void skippedAndMalformedXmlAreNotPassAndExternalEntitiesAreRejected() {
+        var spec = synthetic(PublicBenchmarkTaskSpec.catalog().get(1), "NodeTest", "NodePositionTest");
+        assertFalse(spec.grade(xmlReport("p.NodeTest", "one", "skip") + xmlReport("p.NodePositionTest", "two", "pass"), 0, false).complete());
+        assertFalse(spec.grade("TAOPLAN_JUNIT !!!\n", 0, false).complete());
+        String xml = "<!DOCTYPE x [<!ENTITY x SYSTEM 'file:///unreadable'>]><testsuite><testcase classname='p.NodeTest' name='one'>&x;</testcase></testsuite>";
+        assertFalse(spec.grade(encoded(xml), 0, false).complete());
+    }
+
+    @Test void mavenClassAndShortClassMethodSelectorsUseActualCases() {
+        var id = PublicBenchmarkTaskSpec.catalog().get(1);
+        var classes = synthetic(id, "NodeTest", "NodePositionTest");
+        String output = xmlReport("com.example.NodeTest", "one", "pass")
+                + xmlReport("com.example.NodeTest", "two", "pass")
+                + xmlReport("com.example.NodePositionTest", "one", "pass");
+        assertTrue(classes.grade(output, 0, false).passed());
+        var methods = synthetic(id, "NodeTest#one", "NodePositionTest#one");
+        assertTrue(methods.grade(output, 0, false).passed());
+        assertFalse(classes.grade(output + xmlReport("com.example.NodeTest", "three", "fail"), 1, false).passed());
+    }
+
+    @Test void antAndGradleMatchParameterizedAndMethodIdentitiesWithoutCountingSummaries() {
+        var ant = synthetic(PublicBenchmarkTaskSpec.catalog().get(2), "javac-HelperInMethod.java(lombok.transform.TestWithDelombok)",
+                "javac-HelperInInitializationBlock.java(lombok.transform.TestWithDelombok)");
+        String output = xmlReport("lombok.transform.TestWithDelombok", "javac-HelperInMethod.java", "fail")
+                + xmlReport("lombok.transform.TestWithDelombok", "javac-HelperInInitializationBlock.java", "pass");
+        assertTrue(ant.grade(output, 1, true).passed());
+        var gradle = synthetic(PublicBenchmarkTaskSpec.catalog().get(4), "p.SwitchTest > race", "p.SwitchTest > normal");
+        assertTrue(gradle.grade(xmlReport("p.SwitchTest", "race", "pass") + xmlReport("p.SwitchTest", "normal", "pass"), 0, false).passed());
+        assertFalse(gradle.grade("p.SwitchTest > race PASSED\nBUILD SUCCESS\n", 0, false).complete());
+        assertTrue(ant.testScript().contains("<formatter type=\"xml\"/>"));
+        assertTrue(gradle.testScript().contains("--offline --no-daemon --rerun-tasks"));
+        assertFalse(gradle.testScript().contains("rm "));
+    }
+
+    @Test void allThreeControlsBindCurrentSpecAndVerifierImage() throws Exception {
+        var initial = PublicBenchmarkTaskSpec.load(prepared(temp.resolve("controls"), PublicBenchmarkTaskSpec.catalog().get(1)));
+        Path baseline = temp.resolve("baseline.json"), gold = temp.resolve("gold.json"), candidate = temp.resolve("candidate.json");
+        var spec = new PublicBenchmarkTaskSpec(initial.identity(), initial.productionRoots(), initial.smokeSource(),
+                initial.selectors(), baseline, gold, candidate, initial.testsSha256());
+        String imageId = "sha256:" + "a".repeat(64);
+        Path image = temp.resolve("image.json");
+        JSON.writeValue(image.toFile(), Map.of("imageId", imageId));
+        for (var entry : Map.of(baseline, "baseline", gold, "gold", candidate, "mock-candidate").entrySet()) {
+            JSON.writeValue(entry.getKey().toFile(), Map.of("taskId", spec.identity().id(), "mode", "public-" + entry.getValue(),
+                    "runStatus", "completed", "evalVerdict", "pass", "llmCalls", List.of(), "evidence", List.of(
+                            Map.of("type", "imageIdentity", "summary", image.toString()),
+                            Map.of("type", "taskSpecFingerprint", "summary", spec.fingerprint()))));
+        }
+        spec.requireAgentControls(imageId);
+        assertThrows(IllegalArgumentException.class, () -> spec.requireAgentControls("sha256:" + "b".repeat(64)));
+        var changed = new PublicBenchmarkTaskSpec(spec.identity(), spec.productionRoots(), spec.smokeSource(), spec.selectors(),
+                baseline, gold, candidate, "changed-metadata-hash");
+        assertThrows(IllegalArgumentException.class, () -> changed.requireAgentControls(imageId));
+        Files.writeString(candidate, "{}");
+        assertThrows(IllegalArgumentException.class, () -> spec.requireAgentControls(imageId));
+    }
+
+    static PublicBenchmarkTaskSpec synthetic(PublicBenchmarkTaskSpec.Identity id, String fail, String pass) {
+        return new PublicBenchmarkTaskSpec(id, List.of("src/main/java/"), "src/main/java/Fixture.java",
+                List.of(new PublicBenchmarkTaskSpec.Selector(fail, true), new PublicBenchmarkTaskSpec.Selector(pass, false)),
+                null, null, null, "synthetic-only");
+    }
+
+    static void writeIdentity(Path task, PublicBenchmarkTaskSpec.Identity id) throws Exception {
+        Files.writeString(task.resolve("task.yaml"), "instance_id: " + id.id() + "\nbase_commit: " + id.commit() + "\nrepo: " + id.repo() + "\n");
+    }
+
+    static Path prepared(Path task, PublicBenchmarkTaskSpec.Identity id) throws Exception {
+        Files.createDirectories(task);
+        writeIdentity(task, id);
+        byte[] tests = JSON.writeValueAsBytes(Map.of("FAIL_TO_PASS", List.of("NodeTest"), "PASS_TO_PASS", List.of("NodePositionTest")));
+        Files.write(task.resolve("tests.json"), tests);
+        var root = new LinkedHashMap<String, Object>();
+        root.put("schemaVersion", "public-task-preparation-v1"); root.put("instanceId", id.id());
+        root.put("repo", id.repo()); root.put("baseCommit", id.commit()); root.put("disposition", "accepted-offline-mock");
+        root.put("productionRoots", List.of("src/main/java/")); root.put("smokeSource", "src/main/java/Fixture.java");
+        root.put("testsSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(tests)));
+        root.put("baselineResult", ""); root.put("goldResult", ""); root.put("candidateControlResult", "");
+        JSON.writeValue(task.resolve(PublicBenchmarkTaskSpec.PREPARATION_FILE).toFile(), root);
+        return task;
+    }
+
+    static String pilotReports(boolean baseline) {
+        return PublicBenchmarkTaskSpec.pilot().selectors().stream().map(s -> {
+            String[] parts = s.value().split("#");
+            return xmlReport(parts[0], parts[1], baseline && s.failToPass() ? "fail" : "pass");
+        }).collect(java.util.stream.Collectors.joining());
+    }
+
+    static String xmlReport(String clazz, String method, String status) {
+        return encoded("<testsuite><testcase classname='" + clazz + "' name='" + method + "'>"
+                + (status.equals("fail") ? "<failure/>" : status.equals("skip") ? "<skipped/>" : "") + "</testcase></testsuite>");
+    }
+    static String encoded(String xml) {
+        return "TAOPLAN_JUNIT " + Base64.getEncoder().encodeToString(xml.getBytes(StandardCharsets.UTF_8)) + "\n";
+    }
+}

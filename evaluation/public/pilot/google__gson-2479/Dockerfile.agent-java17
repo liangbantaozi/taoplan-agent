@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1.7
+
+FROM taoplan-eval/sweb-gson-2479:pilot-offline AS task-source
+
+ARG GSON_BASE_COMMIT=4dfae77af3d543bea2782f85a154cc070290f086
+RUN set -eu; \
+    test "$(git -c safe.directory=/testbed -C /testbed rev-parse HEAD)" = "$GSON_BASE_COMMIT"; \
+    test -z "$(git -c safe.directory=/testbed -C /testbed status --porcelain)"; \
+    test ! -e /gold.patch; \
+    test ! -e /test.patch; \
+    test ! -e /testbed/gold.patch; \
+    test ! -e /testbed/test.patch
+
+FROM maven:3.9.12-eclipse-temurin-17-noble
+
+ARG GSON_BASE_COMMIT=4dfae77af3d543bea2782f85a154cc070290f086
+LABEL org.opencontainers.image.title="TaoPlanAgent Gson public-benchmark mock runner" \
+      org.opencontainers.image.description="Offline plumbing image; not an Agent capability score" \
+      org.opencontainers.image.source-revision="$GSON_BASE_COMMIT" \
+      com.paicli.eval.backend="mock"
+
+COPY --from=task-source --chown=65532:65532 /testbed /testbed
+COPY --from=task-source --chown=65532:65532 /root/.m2/repository /opt/taoplan/maven-repository
+COPY --chown=65532:65532 tao-plan-agent.jar /opt/taoplan/tao-plan-agent.jar
+
+RUN set -eu; \
+    test "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')" = "17"; \
+    command -v mvn >/dev/null; \
+    command -v git >/dev/null; \
+    test "$(git -c safe.directory=/testbed -C /testbed rev-parse HEAD)" = "$GSON_BASE_COMMIT"; \
+    test -z "$(git -c safe.directory=/testbed -C /testbed status --porcelain)"; \
+    test ! -e /gold.patch; \
+    test ! -e /test.patch; \
+    test ! -e /testbed/gold.patch; \
+    test ! -e /testbed/test.patch
+
+ENV HOME=/workspace \
+    MAVEN_CONFIG=/workspace/.m2 \
+    MAVEN_OPTS="-Dmaven.repo.local=/opt/taoplan/maven-repository -Djava.io.tmpdir=/tmp -Djansi.tmpdir=/workspace" \
+    JAVA_TOOL_OPTIONS="-Duser.home=/workspace -Djava.io.tmpdir=/tmp" \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=Etc/UTC
+
+WORKDIR /testbed
+USER 65532:65532
+
+CMD ["java", "-cp", "/opt/taoplan/tao-plan-agent.jar", "com.paicli.eval.PublicBenchmarkAgentMain"]

@@ -1,0 +1,32 @@
+# Unexecuted preparation template. Supply reviewed LOCAL image IDs explicitly.
+# Build/pull is a separately authorized operation; no network preparation is performed here.
+ARG TASK_IMAGE
+ARG JAVA_IMAGE
+FROM ${TASK_IMAGE} AS task-source
+FROM ${JAVA_IMAGE}
+ARG BASE_COMMIT
+ARG BASELINE_TREE_SHA256
+ARG AGENT_JAR_SHA256
+LABEL com.paicli.eval.backend="mock" \
+      com.paicli.eval.purpose="offline-non-score-plumbing"
+
+# Dedicated context contains only the reviewed JAR. Hidden patches never enter this context.
+# Official, reviewed build-file changes are retained identically for Agent and collector.
+COPY --from=task-source --chown=65532:65532 /testbed /testbed
+COPY --chown=65532:65532 tao-plan-agent.jar /opt/taoplan/tao-plan-agent.jar
+RUN set -eu; \
+    test "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')" = "17"; \
+    test "$(git -c safe.directory=/testbed -C /testbed rev-parse HEAD)" = "$BASE_COMMIT"; \
+    test ! -e /testbed/gold.patch; test ! -e /testbed/test.patch; \
+    test -z "$(find /testbed -type l -print -quit)"; \
+    cd /testbed; \
+    test "$(find . -type f ! -path './.git/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f 1)" = "$BASELINE_TREE_SHA256"; \
+    echo "$AGENT_JAR_SHA256  /opt/taoplan/tao-plan-agent.jar" | sha256sum -c -
+
+# Mock writes need no copied Maven/Gradle/Ant cache. Retained Git history remains a 1K limitation.
+ENV HOME=/workspace \
+    JAVA_TOOL_OPTIONS="-Duser.home=/workspace -Djava.io.tmpdir=/tmp" \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=Etc/UTC
+WORKDIR /testbed
+USER 65532:65532
+CMD ["java", "-cp", "/opt/taoplan/tao-plan-agent.jar", "com.paicli.eval.PublicBenchmarkAgentMain"]

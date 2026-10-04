@@ -1,8 +1,16 @@
 # Public benchmark subset preparation
 
-Status: the model-free `google__gson-2479` plumbing pilot is integrated. Its gold control and a
-separately mounted mock-candidate control both pass offline. No Agent/model-backed public trial has
-been run, and no public benchmark score is claimed.
+Status: the model-free `google__gson-2479` verifier plumbing pilot is integrated. Its gold control
+and a separately mounted gold-equivalent mock-candidate control pass offline. A Java 17 execution
+image and a deterministic mock-only Agent-to-collector-to-verifier smoke now exercise the real
+ReAct assembly without a provider call. Stage 1G replaced host Git collection with a trusted-image
+baseline plus host-side file comparison, and added named-container stop/inspect confirmation. Stage 1H
+adds opt-in real-Docker timeout acceptance and limited in-container hidden-material probes. The
+latest smoke executed all 3 selected tests; the retained Maven log shows 1 pass and 2 failures for
+the explicit non-solution marker. This is not a live/model-backed public trial, a general untrusted-
+Agent sandbox, or a public benchmark capability or cost result. Stage 1J pins local image IDs and
+bounds host collection; stage 1K below delivers the finite threat scope and operator provenance
+policy as documentation only, without new enforcement or execution evidence.
 
 ## Scope
 
@@ -62,7 +70,8 @@ The first adapter is deliberately limited to `google__gson-2479` and the `gold` 
 modes. These are verifier plumbing checks, not Agent capability measurements. `PublicBenchmarkMain`:
 
 - accepts only the pinned task identity and requires `task.yaml`, `gold.patch`, and `test.patch`;
-- mounts the hidden patches read-only into an ephemeral Docker container;
+- mounts the hidden patches read-only into a uniquely named Docker container that is stopped,
+  inspected as `Running=false`, and retained for audit rather than automatically removed;
 - runs with `--network none` after a preparation image has cached Maven test dependencies;
 - enforces an outer timeout and records the verifier log separately;
 - requires all three selected tests to actually start and pass, so Maven's exit code cannot turn a
@@ -115,6 +124,152 @@ The local mock-candidate control also completed with 3/3 selected tests passing 
 Its first run after Docker Desktop was stopped recorded about 1.02 GiB of D-drive free-space change;
 that measurement includes Docker engine/VHD startup activity and stayed below the 15 GiB warning.
 
+## Mock Agent pipeline checkpoint (1G)
+
+`PublicBenchmarkMain --mode agent-pipeline-mock` now has a deliberately non-score path for the
+pinned Gson task. It creates a sanitized, exact-field task input; runs the real ReAct, Plan, or Team
+assembly with `ScriptedEvalLlm`; copies the pinned repository into a dedicated writable workspace;
+collects a production-source-only candidate patch after Agent exit; and passes that patch to the
+existing offline verifier. The Agent container is non-root, read-only apart from dedicated workspace,
+output, and tmp mounts, has networking disabled, drops Linux capabilities, enables
+`no-new-privileges`, and receives only an allowlisted locale/time-zone environment. Agent artifacts
+explicitly record `backend=mock`, `scoreEligible=false`, and `realProviderCalls=0`.
+
+Candidate collection no longer invokes host Git against Agent-controlled metadata. A separate
+resource-limited collector container uses the operator-supplied trusted verifier image, verifies the
+pinned commit `4dfae77af3d543bea2782f85a154cc070290f086`, and exports a clean baseline without `.git`.
+The host then walks the baseline and candidate trees as files, uses `SKIP_SUBTREE` for `.git`, rejects
+adds/deletes, links, non-regular files, unsupported paths, oversized changed files, and changes outside
+Gson production Java sources, and emits a bounded full-file diff. The collector evidence records the
+baseline image/commit/tree hash and `candidateGitMetadataConsulted=false`.
+
+Agent, collector, and verifier runs receive unique container names. After the Docker client exits,
+the normal lifecycle checks `docker inspect`; a still-running container is stopped and inspected
+again, while a timeout stops first and then inspects. Successful confirmation means `Running=false`, not that
+the container was deleted: containers are intentionally retained for audit and no `docker rm` is run.
+
+The latest retained D-drive evidence is:
+
+- pipeline summary: `D:\codextest\taoplan-eval-work\stage1g-e2e-final-20261004-0315\agent-pipeline-results\google__gson-2479-mock-20261003-191415-299-3e25e0c6\pipeline-summary.json`;
+- collector evidence and candidate: the sibling `collector-evidence.json` and `candidate.patch`;
+- Agent evidence: the sibling `agent-output\agent-result.json`, `usage.json`, and `trace.json`;
+- verifier result/log: `verifier-work\results\google__gson-2479-mock-candidate-20261003-191611-510\result.json` and `verifier.log`.
+
+That run made 3 deterministic mock LLM calls and 0 real-provider calls. The Agent exited normally;
+the collector produced an 80,753-byte full-file diff changing only
+`gson/src/main/java/com/google/gson/GsonBuilder.java`; and the verifier completed with
+`evalVerdict=fail`. All 3 selected tests ran. The retained Maven log contains two failed class-level
+summaries and one successful class-level summary, so the actual result is 1 pass and 2 failures. The
+historical `pipeline-summary.json` / `result.json` say `successfulSelectedTests=2` because the old
+parser counted both Maven's class-level and aggregate success lines; those immutable historical
+artifacts are not rewritten. The current parser counts only the class-level summary ending in
+`-- in com.google.gson.GsonBuilderTest`. A focused unit regression uses synthetic class-level plus
+aggregate Maven lines to prevent duplicate counting; a separate read-only check of the retained E2E
+log with the corrected matcher gives `executed=3, successful=1`. The earlier 1E verifier log has the
+same actual 1-pass/2-failure result despite its old JSON count. The candidate remains an intentional
+marker, not a task fix.
+
+### Verified test coverage and remaining isolation work
+
+Current unit/contract tests verify exact secret-free input fields; rejection of live/provider/key
+arguments; non-root/offline/read-only/resource-limited Docker argv; separation of read-only input and
+writable mounts; rejection of sensitive/broad/overlapping host paths; deterministic mock execution
+through ReAct, Plan, and Team; structured artifacts on an Agent budget failure; production-source-only
+patch validation; rejection of test/build/traversal/`.git`/verifier paths, symlink patches, binary
+patches, and contaminated patch prefixes; and verifier rejection of zero-test false passes. Added
+coverage verifies trusted baseline export, `.git` subtree skipping and malicious-config non-execution,
+empty/no-change and oversized-source rejection, Agent-failure short circuit, and named-container
+stop/inspect fail-closed behavior. Four collector failure artifacts are retained as negative evidence.
+
+Test counts are separate invocations: the earlier public-benchmark suite passed 32 tests; the final
+collector-focused run passed 7 tests; and the final Runner-focused run passed 12 tests, including the
+Maven duplicate-summary regression. These must not be added together or described as one aggregate
+or full-suite result.
+
+The former host-Git execution and unconfirmed-container-stop blockers are closed in implementation
+and mock E2E. The following boundaries remain before treating the runner as a general untrusted/live
+Agent sandbox:
+
+- stage 1H probes named hidden-patch paths, mount-parent/host paths, Docker sockets, environment-name
+  leakage, and a limited reachable-Git-history search under production Agent permissions. This is not
+  exhaustive adversarial isolation: arbitrary renamed/encoded content, unreachable Git objects,
+  image layers, runtime vulnerabilities, and side channels are not covered;
+- trusted-baseline provenance still depends on the operator. Stage 1J pins the inspected local image ID
+  for execution; it does not authenticate image origin or validate registry signatures;
+- stage 1J bounds combined host tree traversal and checks elapsed time cooperatively; filesystem calls
+  may still block, and the baseline container export has its separate timeout rather than a disk quota;
+- `agent-pipeline-mock` currently returns process success for an ordinary completed verifier FAIL.
+  This is a plumbing-completed exit contract, so callers must inspect `evalVerdict` rather than treating
+  process success as candidate success;
+- no live provider is authorized, and the remaining four tasks of the proposed five-instance slice
+  have not been selected or validated.
+
+## Real Docker acceptance (1H)
+
+`PublicBenchmarkDockerIsolationTest` runs only when the system property
+`paicli.public.docker.acceptance=true` is explicitly set. The only production changes are package-level
+visibility for the existing two executor classes/methods; execution and lifecycle behavior are unchanged.
+The test preserves production Docker user, mounts, resource limits, and permissions, replacing only the
+container command for controlled probes. Scripts use base64 transport to survive Windows argument quoting.
+No images are built or pulled, no provider is invoked, and containers keep `--network none`.
+
+The accepted 2026-10-04 run is retained at
+`D:/codextest/taoplan-eval-work/stage1h-20261004-acceptance`:
+
+| Evidence under that root | Result |
+| --- | --- |
+| `docker-final-test.log`, `docker-final-reports/` | Real Docker batch: 5 tests, 0 failures/errors/skips |
+| `regression-test.log`, `target/surefire-reports/` | Separate offline batch: 34 passed, 5 Docker tests skipped |
+| `docker-test.log`, `first-attempt-reports/`, `docker/` | Preserved initial attempt: 1 failure and 4 errors from Windows probe/inspect quoting; not accepted isolation evidence |
+| `all-owned-containers-inspect.json` | Independent audit of all 16 containers from both attempts: every `Running=false`; retained, not deleted |
+| `agent-image-id.txt` / `verifier-image-id.txt` within `docker-final/` | Local image identities observed before execution; recording is not a digest-pinning policy |
+
+Final timeout evidence lives under `docker-final/`:
+
+| Scenario directory | Container | Elapsed time |
+| --- | --- | --- |
+| `agent-timeout-f08d9c3f` | `taoplan-public-agent-8f859440f6cc4665885ef1032166680c` | 17,341 ms |
+| `collector-timeout-0d4e59dc` | `taoplan-public-collector-3445dd08fc514f3893ba1b06be249a50` | 17,322 ms |
+| `verifier-timeout-6456d26c` | `taoplan-public-verifier-06af41e590e24b5090c36355cfe4b1ef` | 17,333 ms |
+
+Each scenario records `running-before-timeout.txt`, `container.log`, `timeout.json`,
+`elapsed-millis.txt`, and an independent `final-inspect.json`. All observed `Running=true` and the
+startup marker before a 12-second outer timeout interrupted a 120-second sleep; no after-sleep marker
+appeared. Approximately five additional seconds are the production stop grace period. Agent timeout
+blocks collector/verifier; collector timeout blocks patch collection/verifier (its preceding Agent is
+a controlled successful stand-in); verifier timeout returns `timeout` / `not_evaluated`.
+The existing collector-timeout summary places its reason in `agent.status`, while `agent.timedOut`
+still describes the preceding Agent; use `collector-status.json` for collector timeout evidence.
+This schema naming was not changed in 1H.
+
+`docker-final/isolation-probe-82cec38d/probe.log` records readable synthetic gold/test marker files
+and 13 blocked named paths covering hidden patch locations, mount parents, host task paths, Docker
+sockets, and `/proc/1/root`. It checks UID 65532, no-new-privileges, zero effective capabilities,
+credential-like environment **names** (never values), and non-forwarding of a host-only synthetic
+environment variable. A limited filename scan finds no extra gold/test patch in the scanned roots.
+Reachable Git history contains 1,889 commits, no commits beyond the fixed base, no gold/test patch
+paths, and no changes matching two known hidden-test identifiers. Git history is still readable;
+unreachable objects, arbitrary renamed/encoded content, image layers, kernel/runtime weaknesses,
+and side channels were not tested. No real hidden patch is copied to the Agent.
+
+The fresh E2E summary is
+`docker-final/mock-e2e-4f66304e/agent-pipeline-results/google__gson-2479-mock-20261004-043338-237-1272a308/pipeline-summary.json`.
+It reports completed plumbing with verifier `completed` / `fail`, 3 selected tests executed,
+1 successful class summary and 2 failures, zero real-provider calls, and `scoreEligible=false`.
+Each of its three containers has independent final-inspect evidence. This is not a model quality score.
+
+Reproduction uses the retained `acceptance-pom.xml` (a copy of the repository POM with absolute source
+and resource paths and D-drive Surefire `argLine`/output paths; repository `pom.xml` is unchanged).
+Use Java 17, offline Maven, `-Dmaven.repo.local=D:/codextest/taoplan-eval-work/m2`, D-drive `TEMP`/`TMP`
+and `java.io.tmpdir`, and `-Djunit.jupiter.tempdir.cleanup.mode.default=NEVER`. Set host environment
+`STAGE1H_HOST_SENTINEL=synthetic-host-only`; pass `-Dtest=PublicBenchmarkDockerIsolationTest`,
+`-DskipTests=false`, the opt-in property, `-Dpaicli.public.docker.output=<fresh-D-drive-output>`, and
+`-Dpaicli.public.docker.task=D:/codextest/taoplan-eval-work/pilot/google__gson-2479-archive-fallback`.
+The two local image tags are `taoplan-eval/sweb-gson-2479:pilot-offline` and
+`taoplan-eval/sweb-gson-2479:agent-java17-stage1g-20261004`. Artifacts and containers are deliberately
+retained; cleanup requires separate confirmation. Batch counts above must not be combined with the
+historical 32/7/12 batches into a purported single run.
+
 ## Required approvals before model-backed execution
 
 The following remain intentionally out of scope:
@@ -127,8 +282,307 @@ Before those actions, confirm D-drive locations and disk budget, container/runti
 
 ## Next implementation checkpoint
 
-The next engineering checkpoint is an Agent execution image with Java 17, so TaoPlanAgent can work
-inside the same OS boundary and emit a candidate patch without exposing the hidden test or gold patch.
-After that, produce a review table for all 43 Java instances, freeze the remaining four IDs, and
-validate each baseline verifier. Enabling a live provider still requires a separate approval and cost
-ceiling. A failed baseline remains infrastructure evidence, not an Agent failure.
+Stage 1K closes the policy-definition checkpoint under the finite scope below. Stage 1L completes
+the 43-instance review and offline adapter implementation. Next, obtain explicit preparation and
+runtime acceptance authorization for the remaining four; neither review nor code delivery authorizes
+image acquisition/build or live providers. Freeze IDs only after the selection rules and per-task
+evidence requirements are satisfied. Each new baseline/control must be independently validated
+before Agent trials. Broader adversarial trials require the specific acceptance work below; live
+execution additionally requires separate provider/model, key, data-egress and spending approval.
+A failed baseline remains infrastructure evidence, not an Agent failure.
+
+## Image identity and collection budgets (1J)
+
+Both standalone `gold` / `mock-candidate` verifier runs and `agent-pipeline-mock` resolve requested
+references with local `docker image inspect --format={{.Id}}` before running containers. Only a single
+full lowercase `sha256:<64 hex>` identity is accepted. Missing images, inspect errors/timeouts or malformed
+IDs fail closed; no image is pulled. Pipeline resolves both images before starting Agent, then reuses
+the same verifier identity for collector and verifier without re-resolving the tag. All three `docker run`
+commands explicitly use `--pull=never`. `prepare` and command builders remain free of Docker side effects.
+
+Pipeline stores `agent-image-identity.json` / `verifier-image-identity.json` and includes the identities
+in its summary. Collector evidence keeps `baselineImage` (requested reference) plus `baselineImageId`.
+Standalone verifier stores `image-identity.json`, linked from result evidence. Failed resolutions retain
+the requested reference with `resolutionStatus=not_resolved`, alongside failure outcome/reason.
+A local image ID prevents tag drift; it is not proof of trustworthy origin, a registry digest policy,
+or signature verification. Removal of that image causes execution failure instead of an implicit pull.
+
+Host collection uses one shared budget across baseline and candidate, starting at `collect` entry:
+
+| Limit | Default | Counting / boundary |
+| --- | --- | --- |
+| Entries | 50,000 | Each visited directory (including both roots and skipped root `.git` directories) and file; skipped descendants are not visited/countable |
+| Regular files | 25,000 | Both trees combined, including unchanged files; links/nonregular files still rejected |
+| Logical file bytes | 536,870,912 (512 MiB) | Sum of observed regular-file sizes during traversal, counting baseline and candidate separately; sparse logical size counts, not allocated disk space |
+| Elapsed | 60,000 ms | Monotonic clock; traversal, comparison and baseline hashing; checked between operations and hash chunks |
+
+Equality at a limit is allowed; exceeding any limit aborts. Limits are internal defaults with package
+injection for small deterministic tests, not new CLI flags. Collection checks before retaining each
+entry/file, rather than collecting an unlimited list then validating. Root `.git` uses `SKIP_SUBTREE`;
+host never invokes Git against candidate metadata. Changed-file and patch limits remain 1 MiB each;
+changed-file reads are capped and baseline hashing streams bounded chunks. File-byte totals describe
+observed metadata, not a stable filesystem snapshot or cumulative I/O quota. Concurrent host mutation,
+blocked OS calls and baseline-export disk consumption are not made safe by these budgets.
+
+Collector failure produces a rejected collector status and null verifier in `pipeline-summary.json`;
+no candidate pass is inferred. Existing CLI returns infrastructure/non-evaluated exit 2 and 1I can
+retain the failure as unstarted/not-evaluated verification. No entry-script or CLI options changed.
+
+### 1J validation evidence (2026-10-04)
+
+Evidence root: `D:/codextest/taoplan-eval-work/stage1j-20261004-165752`.
+
+| Independent batch / check | Actual result and evidence |
+| --- | --- |
+| Targeted offline JUnit | 35 passed, 5 Docker tests skipped by default; `unit.log`, `build/surefire-reports/`; pipeline 13, Agent runner 7, verifier runner 15 |
+| Explicit real Docker | 5 passed, no failures/errors/skips; `docker.log`, `docker-reports/`; includes one mock E2E, not five candidate solutions |
+| 1I function compatibility | 4 retained-evidence mappings passed; `wrapper-compatibility.json`; resolution/budget failure → exit 2 and not evaluated, completed candidate fail → exit 1 |
+| Independent container audit | 8 newly created containers, all inspected `Running=false`, `network=none`, retained; `owned-container-audit.json` |
+| Repository formatting | `git diff --check` passed; `diff-check.log`; existing unrelated changes preserved |
+
+The mock E2E summary is under
+`docker/mock-e2e-1ed96744/agent-pipeline-results/google__gson-2479-mock-20261004-090214-307-396d0e7c/pipeline-summary.json`.
+It reports completed / fail, 3 tests executed, 1 pass and 2 failures, zero real-provider calls and
+`scoreEligible=false`. Only `GsonBuilder.java` changed; patch size is 80,753 bytes. Collector usage is
+2,953 entries, 2,578 regular files and 9,639,619 observed logical bytes across both trees.
+
+Resolved local Agent ID: `sha256:c5686d8fd3e84a908e9dfdc5712c416bbd5756f011e954837f94857463e5c07b`.
+Resolved local collector/verifier ID: `sha256:9de316ef641840a14543303d099f31f4e5be9d46aa774dc2f0c67aebf6bfa815`.
+Container inspections independently matched these identities. The eight containers comprise four Agent,
+two collector and two verifier containers, including controlled timeout stand-ins and the isolation probe.
+No containers, images or files were deleted; no image build/pull, dependency installation or live call ran.
+
+The unchanged 1I entry was not fully rerun: its existing reporting functions were exercised against
+this batch's evidence. The own-case matrix and wider test suite were not rerun. Historical 1H/1I
+artifacts remain unchanged, and independent batch counts must not be added together.
+
+## Finite threat scope and image provenance policy (1K)
+
+Status (2026-10-04): documentation delivered. This checkpoint retains
+Agent → restricted collector → host file comparison → independent verifier. It changes no code,
+schemas, images, Docker permissions or 1J limits. Requirements below are operator review gates and
+future acceptance criteria, **not implemented automatic provenance checks**. Historical 1H/1J
+evidence is referenced without rerunning it; this stage creates zero containers and makes zero
+model calls.
+
+### Scope and trust assumptions
+
+Accepted use is offline, non-score plumbing with deterministic mock Agents, operator-reviewed local
+images, a trusted host/Docker runtime, and dedicated work directories with no concurrent writers.
+Hidden patches remain outside Agent input and mounts. Agent files and metadata remain untrusted:
+the host does not execute candidate Git, and the verifier receives only a validated source patch.
+Collector/verifier images and build materials are trusted inputs; checking baseline HEAD alone
+does not prove their worktree or tools are uncontaminated.
+
+Malicious image publishers, hostile host processes, runtime/kernel exploits, side channels and
+arbitrary concealed answers are outside this accepted scope. Exclusion is not evidence of protection.
+A complete provenance record still does not establish a general untrusted-Agent/live sandbox or
+authorize capability scoring.
+
+### Evidence, gaps and bounded follow-up
+
+| Threat | Existing evidence | Remaining gap | Current disposition | Future acceptance before expanding scope |
+| --- | --- | --- | --- | --- |
+| Renamed/encoded material | 1H readable synthetic controls, 13 blocked named paths, limited filename scan and two hidden-test identifiers in reachable history | Arbitrary renamed files, archives or encodings were not checked; named-path absence is not answer absence | Trust reviewed build inputs only; exclude concealed-material resistance from claims; known contamination blocks use | Declare a finite fixture set of synthetic renamed/encoded markers, retain readable positive controls and demonstrate exclusion from Agent-readable artifacts; record forms and search limits, reject/rebuild contaminated inputs without claiming exhaustive detection |
+| Unreachable Git objects | 1H inspected 1,889 reachable commits; 1G exports a baseline without `.git` and skips candidate root `.git` on host | Agent image still exposes history; unreachable loose/packed objects were not checked; host skipping does not prevent Agent reads | Accept recorded history exposure only for non-score mock plumbing; fixed HEAD is not clean-history proof | Inventory reachable/unreachable objects in reviewed image materials, or construct reviewed source-only Agent input; seed an unreachable synthetic object as a positive control and demonstrate exclusion under production Agent permissions |
+| Image layers/build residue | Agent Dockerfile uses limited final-stage copies and selected patch-path checks; 1J fixes executed local ID | No lower-layer/deleted-file audit or proof that caches, copied Git objects and binaries lack hidden material | Trust operator-reviewed construction with missing evidence marked; labels/path scans are not provenance | Review final-image ancestry, build contexts, copy inputs and caches; use synthetic lower-layer/deleted markers to verify the declared exposure boundary; require a clean reviewed rebuild where materials cannot be explained |
+| File races/concurrent mutation | Agent and collector stop/inspect confirmation precedes comparison; 1J rejects observed links/nonregular files, bounds reads/budgets; patch creation uses atomic rename | Paths may change between traversal, size/mismatch, read and hash; atomic patch creation does not snapshot inputs; deadlines cannot interrupt blocked OS calls | Require exclusive operator-controlled work directories and no concurrent writers; suspected mutation invalidates run acceptance | If hostile writers enter scope, implement a stable collection boundary and test replacement/link-swap races plus post-collection patch mutation; no outside-tree read or unverified patch may reach verifier; this protection is not delivered |
+
+These follow-ups are triggered by scope expansion or contamination evidence, not an unbounded
+prerequisite to selecting four more tasks. Runtime escape resistance and exhaustive encoding or
+side-channel coverage need a separate objective; they are not 1K completion criteria.
+
+### Operator provenance record
+
+Before accepting a new task image pair, retain this review record in a separately authorized
+D-drive evidence area. This is a documentary contract, not a new runner manifest/schema. Hidden
+patch contents and secrets must not enter Agent-visible records.
+
+| Required record | Minimum evidence and interpretation |
+| --- | --- |
+| Origin/custody | Repository/registry or local artifact source, acquisition/build date, responsible operator, requested reference and route into the local engine; mark unknowns |
+| Revisions | Dataset/task-environment revisions, instance ID, repository base commit, TaoPlanAgent source revision and uncommitted build inputs; mutable tags/labels alone are insufficient |
+| Build materials | Dockerfiles/scripts and hashes, build arguments, reviewed context/copy-input inventory, Agent JAR hash, base-image identities, dependency/cache origin, build log and resulting image mapping; mark missing historical materials without reconstructing certainty |
+| Hidden-material separation | Account for history, caches and layers; identify gold/test storage and exclusion from Agent build inputs/mounts under the declared scope; link bounded probes and exceptions |
+| Execution identity | Requested references and full local `sha256:<64hex>` IDs for Agent and collector/verifier; link 1J identity JSON, collector evidence and independent container inspections matching actual IDs; collector/verifier share one resolved identity |
+| Decision | Operator/reviewer, date, scope, evidence links, gaps and disposition: accepted for offline mock plumbing, deferred pending evidence, or rejected for known contamination |
+
+Local image ID is not a registry manifest digest, publisher identity or signature. Record registry
+digests when available without substituting them for local execution IDs. The selected policy is
+operator-reviewed provenance plus local-ID pinning for this finite offline scope. Signature
+verification is neither implemented nor required to close 1K; later adoption requires an explicit
+trust-root/identity policy, tooling and rejection tests. A signature alone would not prove absence
+of hidden material.
+
+Incomplete provenance never permits promotion to model-backed or score-eligible use. An operator
+may retain or repeat existing bounded mock plumbing with an explicit missing-evidence decision,
+`scoreEligible=false` and zero real-provider calls, only while accepting the trusted-host/image
+assumption. This does not permit arbitrary unknown or known-contaminated images: defer/reject those
+until reviewed or rebuilt under separate authorization. Historical evidence remains valid only for
+its recorded limited claims; 1K does not retroactively certify image origin.
+
+### Closure and handoff
+
+1K ends when this document and ROADMAP agree on the unchanged pipeline/1J controls, each threat's
+evidence/gap/disposition/future check, the provenance record and missing-evidence rule, and the
+distinction between policy and enforced checks. Document consistency review and `git diff --check`
+are sufficient validation for this documentation-only delivery. No new isolation implementation,
+Docker run, image build/pull, test batch or provenance certification is required to close 1K.
+
+At 1K closure the next unit was **remaining-four-task selection review**, now recorded in 1L below: a candidate/exclusion table with exact
+IDs, licenses, revisions, selectors, offline feasibility, resource estimates and per-image provenance
+gaps. Review can proceed with gaps recorded; freezing/execution still require the selection gates,
+accepted image disposition, explicit file/image/resource authorization and independent baseline/control
+evidence before Agent trials. Reuse 1J controls. Defer tasks needing broader threat scope or scope
+them separately rather than expanding 1K indefinitely. Live calibration and public capability/cost
+reports remain separate, unapproved stages.
+
+## Public task selection review (1L, 2026-10-05)
+
+The local task-environment checkout at
+`D:/codextest/taoplan-eval-work/swe-bench-multilingual-tasks` was inspected at revision
+`6e08cbcd763c869abd7aae4bcb9e1b3991180777`. This is a selection review, not a frozen
+five-task dataset or baseline acceptance. Gold/test patch contents were not used to select tasks.
+F/P counts below are declared F2P/P2P **selectors**, not executed test counts; some selectors
+identify classes or parameterized cases rather than individual test methods.
+
+| Instance | F/P | First-slice disposition |
+| --- | ---: | --- |
+| apache__druid-13704 | 1/2 | Preferred: processing arithmetic aggregation |
+| apache__druid-14092 | 1/1 | Reserve: leader client and cloud-related build modules |
+| apache__druid-14136 | 3/2 | Druid alternative: processing interval overlap |
+| apache__druid-15402 | 1/2 | Reserve: group-by cache |
+| apache__druid-16875 | 1/2 | Reserve: server monitoring |
+| apache__lucene-11760 | 1/11 | Reserve: Gradle/JDK17 |
+| apache__lucene-12022 | 1/23 | Defer: broader geometry selection |
+| apache__lucene-12196 | 1/11 | Preferred Lucene alternative: Gradle/JDK17 |
+| apache__lucene-12212 | 1/10 | Defer: facet tests |
+| apache__lucene-12626 | 1/106 | Defer: JDK21 and broader regression selection |
+| apache__lucene-13170 | 1/8 | Exclude first slice: local changelog identifies flakiness |
+| apache__lucene-13301 | 1/0 | Defer: no declared P2P and JDK21 |
+| apache__lucene-13494 | 1/8 | Defer: JDK21 and short-class-name mapping |
+| apache__lucene-13704 | 1/39 | Defer: JDK21 and broader selection |
+| google__gson-1014 | 2/0 | Defer: no declared P2P |
+| google__gson-1093 | 1/4 | Reserve: older Gson revision |
+| google__gson-1100 | 1/2 | Reserve: older Gson revision |
+| google__gson-2024 | 3/0 | Defer: no declared P2P |
+| google__gson-2061 | 2/4 | Reserve: two test classes |
+| google__gson-2134 | 2/1 | Gson alternative: date parsing |
+| google__gson-2158 | 6/4 | Reserve: larger selector set |
+| google__gson-2311 | 1/2 | Lower-complexity fallback; duplicates Gson repository |
+| google__gson-2479 | 2/1 | Retain existing pilot |
+| javaparser__javaparser-4538 | 1/1 | Preferred: core-testing, Maven/JDK17 |
+| javaparser__javaparser-4561 | 1/1 | JavaParser alternative: symbol-solver-testing |
+| projectlombok__lombok-2792 | 1/300 | Defer: broad declared regression selection |
+| projectlombok__lombok-3009 | 1/322 | Defer: broad selection, JDK17 |
+| projectlombok__lombok-3042 | 1/301 | Defer: broad selection |
+| projectlombok__lombok-3052 | 2/302 | Defer: broad selection |
+| projectlombok__lombok-3215 | 1/311 | Defer: broad selection |
+| projectlombok__lombok-3312 | 1/8 | Reserve: Ant/JDK11 |
+| projectlombok__lombok-3326 | 1/4 | Lombok alternative: UtilityClass |
+| projectlombok__lombok-3350 | 1/2 | Reserve: JDK17 |
+| projectlombok__lombok-3371 | 1/2 | Reserve: JDK17 |
+| projectlombok__lombok-3422 | 1/1 | Preferred: Helper, Ant/JDK11 |
+| projectlombok__lombok-3479 | 1/2 | Reserve: JDK17 |
+| projectlombok__lombok-3486 | 1/328 | Defer: broad selection |
+| projectlombok__lombok-3571 | 2/2 | Reserve: JDK17 |
+| projectlombok__lombok-3594 | 1/2 | Reserve: JDK11 |
+| projectlombok__lombok-3602 | 2/0 | Defer: no declared P2P |
+| projectlombok__lombok-3674 | 2/1 | Reserve: JDK11 |
+| projectlombok__lombok-3697 | 1/34 | Defer: broader regression selection |
+| reactivex__rxjava-7597 | 1/56 | Conditional preference: Gradle coverage; race stability unverified |
+
+Deferral reflects this engineering sample, not invalidity of the instance. Candidate preference
+does not authorize substituting selectors or silently dropping a P2P set. If RxJava fails offline
+or stability acceptance, Gson-2311 is a proposed fallback with explicitly reduced repository diversity.
+
+| Preferred new instance | Pinned base commit | Local environment metadata |
+| --- | --- | --- |
+| javaparser__javaparser-4538 | `e0eb16b8870fc05c03ab794e502dd76f97422e26` | JDK17, Maven, `javaparser-core-testing`; F `NodeTest`, P `NodePositionTest` |
+| projectlombok__lombok-3422 | `dbd6ad41df78e1c1491be60ec0166ceb3bd8bb05` | JDK11, Ant; F `javac-HelperInMethod.java(lombok.transform.TestWithDelombok)`, P `javac-HelperInInitializationBlock.java(lombok.transform.TestWithDelombok)` |
+| apache__druid-13704 | `51dfde02840017092486fb75be2b16566aff6a19` | JDK11, Maven `processing`; `ArithmeticPostAggregatorTest` methods `testPow` (F), `testDiv` and `testQuotient` (P) |
+| reactivex__rxjava-7597 | `13a8d83656940dce0c18e8e0a2a17ac157dd1ddb` | JDK11, Gradle; `ObservableSwitchTest`, F `innerOnSubscribeOuterCancelRace` and all 56 declared P selectors |
+
+### Preparation gates still open
+
+- Dataset revision and issue links need independent evidence; task-environment revision alone is
+  not the dataset revision. The inspected environment checkout has no discovered LICENSE file;
+  per-revision source and dataset/environment/patch/test redistribution terms remain unverified.
+- A separate read-only local image inventory found Gson evaluation images and Maven JDK11/17
+  bases, but none of the four new task images. This inventory is not provenance certification.
+- Offline wrapper distributions, test providers, Maven/Gradle/Ant/Ivy caches and build-script
+  adaptations must be prepared and reviewed under a separately approved download/build scope.
+  `install -DskipTests` or `test.compile` alone does not prove an offline verifier can execute tests.
+- Druid and Lombok/RxJava environments modify build files. Agent and collector must share the
+  reviewed resulting baseline; removing clean-worktree checks without accounting for those
+  changes is not acceptance. The Java17 Agent runtime must remain separate from task JDK needs.
+- New-task baseline, gold control and gold-equivalent candidate control have not run. CPU,
+  memory, disk growth and elapsed time have no measured new-task evidence. Selector count does
+  not estimate build cost. The historical 15 GiB disk warning is not a storage hard limit.
+
+Freeze each task only after the above gates and 1K provenance disposition are recorded. New
+Agent trials follow independent baseline/control acceptance; three-mode mock runs remain
+non-score plumbing even when their execution and infrastructure assertions succeed.
+
+### 1L implemented adapter and pending runtime acceptance
+
+The five catalog identities are now implemented in `PublicBenchmarkTaskSpec`, with fixed
+repository/commit/build/JDK metadata. This is an allowlist of candidates, not evidence that five
+tasks are ready. Host preparation validates `task.yaml` identity and uses the task's `tests.json`;
+external `eval.sh` is not executed. Unknown tasks and missing new-task preparation are rejected.
+
+New tasks require operator-owned `public-task-preparation.json` with exactly these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `schemaVersion` | `public-task-preparation-v1` |
+| `instanceId`, `repo`, `baseCommit` | Exact catalog identity |
+| `disposition` | `accepted-offline-mock`; operator declaration, not provenance certification |
+| `productionRoots`, `smokeSource` | Reviewed production directories and an existing Java marker file; no guessed upstream paths |
+| `testsSha256` | SHA-256 of the exact `tests.json` bytes; F2P and P2P sets must both be nonempty |
+| `baselineResult`, `goldResult`, `candidateControlResult` | Control-result paths, resolved from the task directory; empty only while preparing independent controls |
+
+`PublicBenchmarkMain --mode baseline` applies hidden tests without a solution patch. Baseline
+acceptance requires declared F2P selectors to fail and P2P selectors to pass; its grader PASS
+means the expected baseline was reproduced, not that the task was solved. `gold` and
+`mock-candidate --candidate-patch ...` require all selected tests to pass. Before a new-task Agent
+run, all three completed control results must match the task-spec fingerprint and the locally
+resolved verifier image ID, with no LLM calls. Changing test metadata or reviewed source scope
+invalidates old control evidence. The existing Gson pilot retains its legacy preparation fallback;
+that compatibility path does not retroactively certify its provenance.
+
+Maven/Maven-wrapper, Gradle and Ant adapters emit fresh JUnit XML. The host rejects missing,
+skipped, malformed or duplicate test evidence and does not count console aggregate summaries.
+Gradle runs offline without its daemon; build adapters require already prepared dependencies.
+XML parsing disables external entities. Counts describe selected identities: a class selector can
+cover multiple test cases, so these counts must not be presented as raw method counts.
+The three build adapters have synthetic offline contract tests; new upstream environments have
+not yet been exercised. Only the Gson path has historical real-Docker evidence, from before 1L.
+
+Sanitized Agent input carries public task identity and the reviewed write scope, not hidden
+selectors or control artifacts. Candidate collection reuses 1J limits and the selected fixed commit;
+additions/deletions remain forbidden. Pipeline summary v2 adds `instanceId` and `mode` for exact
+wrapper reconciliation. The default Gson scope still emits the exact seven-field legacy input so
+retained v1 Agent images can read it; new tasks or changed Gson scopes emit explicit scope fields.
+Non-Gson CLI execution requires explicit images.
+
+`evaluation/public/Dockerfile.agent` and `Dockerfile.verifier-offline` are unbuilt validation
+templates. They require reviewed local bases, fixed commit/tree identity and JAR/JDK checks.
+They retain reviewed upstream build-file changes rather than silently demanding a clean worktree.
+They do not prepare dependencies or establish provenance, and no image build/pull was performed.
+
+### 1L and R1 validation checkpoint (2026-10-05)
+
+| Independent batch | Evidence/result |
+| --- | --- |
+| Public Java regression | `D:/codextest/taoplan-eval-work/stage1l-20261005-code/test-pass.log`, `reports-pass/`: 51 passed, no skips; earlier `test-1.log` and `test-final.log` retain the old-fixture/assertion failures |
+| Python report tests | 17 passed across `test_run_trials` and `test_compare_results` |
+| Actual repeated report smoke | `D:/codextest/taoplan-eval-work/reporting-20261005-integration-003131/process-summary-1791131528.json`: 9 mock passes, three modes × three repeats of read-only locate, using the retained 1I JAR; self-comparison exits 0, not a version-improvement measurement |
+| Fresh complete own-case entry | `D:/codextest/taoplan-eval-work/stage1i-20261005-004051-492-9f7f6d56/report.json`: exit 0; newly assembled sources, 90 rows / 71 grader passes / 19 N/A; public and Docker scopes not selected |
+| Wrapper reconciliation | `stage1l-20261005-code/wrapper-mapping.json`: 7 pure-function checks pass, including two public tasks, failure, missing/duplicate/unstarted rows, expected ERROR/PASS and the fresh own report |
+| Final Gson-input compatibility fix | `stage1l-20261005-code/gson-compat.log`, `reports-gson-compat/`: 16 related input/pipeline tests pass after preserving the legacy seven-field payload; full own matrix was not repeated for this public-only serialization fix |
+
+These batches are separate and must not be summed. No Docker container was created, no real
+provider was called, and no installation/download, deletion, commit or push occurred in this
+checkpoint. The remaining-four-task source/license/image preparation and real baseline/control
+acceptance, live calibration and capability/cost evidence remain open.

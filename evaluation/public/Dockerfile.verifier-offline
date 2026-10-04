@@ -1,0 +1,19 @@
+# Unexecuted validation template. TASK_IMAGE must already contain the reviewed offline
+# dependencies, including test providers/wrappers. This template does not install or download.
+ARG TASK_IMAGE
+FROM ${TASK_IMAGE}
+ARG BASE_COMMIT
+ARG BASELINE_TREE_SHA256
+ARG TASK_JDK
+LABEL com.paicli.eval.purpose="offline-non-score-verifier"
+RUN set -eu; \
+    test "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')" = "$TASK_JDK"; \
+    test "$(git -c safe.directory=/testbed -C /testbed rev-parse HEAD)" = "$BASE_COMMIT"; \
+    test ! -e /gold.patch; test ! -e /test.patch; \
+    test ! -e /testbed/gold.patch; test ! -e /testbed/test.patch; \
+    test -z "$(find /testbed -type l -print -quit)"; \
+    cd /testbed; \
+    test "$(find . -type f ! -path './.git/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f 1)" = "$BASELINE_TREE_SHA256"
+WORKDIR /testbed
+# Baseline/gold/candidate controls run later via PublicBenchmarkMain with --network none.
+# No build success or dependency-completeness claim follows from this template alone.

@@ -1,10 +1,26 @@
 import pathlib
 import unittest
+import json
+from unittest.mock import Mock
 
 from evaluation.runner import run_trials
 
 
 class RunnerSafetyTest(unittest.TestCase):
+    def test_result_identity_includes_repeat_trial(self):
+        path = Mock()
+        result = dict(taskId="a", mode="react", trialId="repeat-1", evalVerdict="pass", runStatus="error")
+        path.read_text.return_value = json.dumps(result)
+        self.assertEqual("pass", run_trials.read_result(path, "a", "react", "repeat-1")["evalVerdict"])
+        self.assertEqual("infra_error", run_trials.read_result(path, "a", "react", "repeat-2")["errorCategory"])
+        path.read_text.return_value = "invalid json"
+        self.assertEqual("infra_error", run_trials.read_result(path, "a", "react", "repeat-1")["errorCategory"])
+
+    def test_java_identity_ignores_ephemeral_launcher_options(self):
+        first = 'Picked up JAVA_TOOL_OPTIONS: -Djava.io.tmpdir=D:/first\nopenjdk version "17"'
+        second = 'Picked up JAVA_TOOL_OPTIONS: -Djava.io.tmpdir=D:/second\nopenjdk version "17"'
+        self.assertEqual(run_trials.java_version_identity(first), run_trials.java_version_identity(second))
+
     def test_child_environment_is_allowlisted(self):
         source = {"PATH": "D:\\java", "SystemRoot": "C:\\Windows",
                   "GLM_API_KEY": "must-not-pass", "TAOPLAN_EVAL_API_KEY": "generic",
