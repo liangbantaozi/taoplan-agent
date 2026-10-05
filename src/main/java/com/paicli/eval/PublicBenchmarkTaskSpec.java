@@ -227,7 +227,9 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
                     + "<classpath location=\"build/tests\"/><classpath location=\"build/teststubs\"/>"
                     + "<test name=\"lombok.transform.TestWithDelombok\" todir=\"" + reports + "\"/>"
                     + "</junit><fail if=\"taoplan.failed\" message=\"test failures\"/></target></project>";
-            script.append("printf '%s' '").append(xml).append("' > '").append(reports).append("/verify.xml'; ")
+            // Windows hosts pass this script through docker.exe argv, which mangles embedded double quotes.
+            String encoded = Base64.getEncoder().encodeToString(xml.getBytes(StandardCharsets.UTF_8));
+            script.append("printf '%s' '").append(encoded).append("' | base64 -d > '").append(reports).append("/verify.xml'; ")
                     .append("ant -f '").append(reports).append("/verify.xml' taoplan.verify || rc=1; ")
                     .append(exportReports(reports));
         }

@@ -90,6 +90,7 @@ and nested-class matching (27 targeted tests pass). Its repaired baseline, gold 
 candidate controls have since passed against one verifier ID. Offline ReAct/Plan/Team mock trials completed with candidate verdict fail (deterministic non-solution marker); no solution or capability result is claimed.
 This is offline evaluation-platform plumbing only: real-model/live runs and the other public tasks still
 need separate authorization. See the [JavaParser checkpoint](docs/evaluation-public-benchmark-subset.md#javaparser-4538-preparation-checkpoint-2026-10-05-1302-cst).
+Lombok-3422 (stage 7a) now has offline Ant/Ivy dependencies, verifier/Agent images, and baseline/gold/gold-equivalent controls passing against one verifier ID, after a Windows-host Ant adapter quoting fix; three-mode mock candidates fail as expected (marker patch). See the [Lombok checkpoint](docs/evaluation-public-benchmark-subset.md#lombok-3422-preparation-controls-and-three-mode-mock-stage-7a-2026-10-05).
 
 ## Quick start
 

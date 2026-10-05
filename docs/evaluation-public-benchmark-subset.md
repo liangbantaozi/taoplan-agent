@@ -716,3 +716,81 @@ evaluation still require separate authorization.
 Note (2026-10-05): the own-case Gate A2 read-only calibration (`read-only-locate-live.json`, n=1,
 3/3 pass) does not touch public tasks. No live provider was used for any public task, and the
 `PublicBenchmark*` classes were not changed by it.
+
+### Lombok-3422 preparation, controls and three-mode mock (stage 7a, 2026-10-05)
+
+Evidence root: `D:/codextest/taoplan-eval-work/stage1l-lombok-20261005`. Authorized by the user
+for this task only, under the shared 14,400 s active-work and 30 GiB growth caps (see that
+directory's `stage7a-checkpoint.json`). The user also approved projectlombok.org and
+repo.eclipse.org as dependency sources in this session. No deletion or push was performed, and
+real-provider calls stay at 119 (none in this stage).
+
+- **Source and provenance.** An official shallow Git fetch pins the source to
+  `dbd6ad41df78e1c1491be60ec0166ceb3bd8bb05`, under the MIT license.
+  - Task files are exported as exact Git blobs from environment revision `6e08cbcd…`. The Windows
+    worktree copies are CRLF, and the first offline probe failed on the CRLF `test.patch`; those
+    copies are retained.
+  - `tests.json` SHA-256: `ba367ff1…c1f1`.
+  - `provenance/operator-review.json` records the remaining gaps: dataset-row binding, issue link
+    and environment license.
+- **Offline dependencies.**
+  - Apache Ant 1.10.15 comes from archive.apache.org; its SHA-512 was verified.
+  - The upstream `ant test.compile test.formatter.compile` ran once in a named preparation
+    container (394 s; limits 2 CPU / 4 GiB). It resolved 184 modules from Maven Central and 10 from
+    projectlombok.org descriptors, plus `<get>` jars from projectlombok.org. repo.eclipse.org was
+    only queried; no module was resolved from it.
+  - The upstream `ivy:retrieve` creates symlinks in `lib/`; the 108 symlinks were replaced by
+    regular copies.
+  - Only the Git-ignored `lib/`, `ivyCache/` and `build/` were added to the clean source image. No
+    tracked upstream file changed. The upstream `eval.sh` edit to `tests.ant.xml` is not
+    reproduced, because the adapter imports `build.xml` instead.
+  - Under `--network none`, Ivy `refresh="true"` resolves from the cache, and
+    `TestWithDelombok` executes 391 cases.
+- **Images and scope.**
+  - Verifier: `sha256:896934b2…d661` (JDK 11; tree of 3,796 files, hash `7d5a1664…0729`).
+  - Scope: `src/core/lombok/`; mock marker in `src/core/lombok/core/Version.java`.
+  - Spec fingerprint: `d6faa726…1d03`.
+- **Adapter fix.** The first baseline (`control-baseline/`) was `INFRA_ERROR`.
+  - Cause: on a Windows host, docker.exe argv quoting stripped the Ant `verify.xml` double quotes,
+    so bash received a broken script.
+  - Fix: `PublicBenchmarkTaskSpec` now passes that XML base64-encoded. Only the Ant branch changed.
+  - The spec fingerprint is unchanged, and the Maven/Gradle scripts are unaffected.
+  - Targeted batch `PublicBenchmarkTaskSpecTest` + `PublicBenchmarkRunnerTest`: 24 PASS.
+  - Host and in-image JAR: `7548895d…0d78`.
+
+| Control | Work dir | Verdict | Fresh XML (1 block) | F2P `javac-HelperInMethod.java` | P2P `javac-HelperInInitializationBlock.java` |
+|---|---|---|---|---|---|
+| baseline | `control-baseline-2/` | completed / pass (expected baseline) | 391 cases: 320 pass, 1 failure, 70 version-gated skips | failure | pass |
+| gold | `control-gold/` | completed / pass | 391: 321 pass, 70 skips | pass | pass |
+| gold-equivalent candidate | `control-candidate/` (independent copy; same SHA-256 as `gold.patch`) | completed / pass | 391: 321 pass, 70 skips | pass | pass |
+
+The skipped cases are not selected. The independent decoder (`controls-junit-decode.json`) found no
+duplicates, no missing selectors and no stale XML. Each run took about 30 s. The Agent image
+`sha256:f8e4c27b…f37a` was built on JDK 17.
+
+| Mode | process/run | infrastructure/control | candidate evalVerdict |
+|---|---|---|---|
+| ReAct (`mock-react/`) | pipeline exit 0; Agent completed (agent phase 290 s); collector changed only `Version.java` (appended marker line) | Agent `f8e4c27b…`, verifier `896934b2…`, spec `d6faa726…`; containers Running=false, retained | **fail**: F2P failure, P2P pass (391 cases, 1 failure) |
+| Plan (`mock-plan/`) | same (agent phase 280 s); patch byte-identical to ReAct | same | **fail**, identical identities |
+| Team (`mock-team-3/`, third attempt) | pipeline exit 0; Agent completed (agent phase 313 s, `--agent-timeout-seconds 600`); patch byte-identical to ReAct | same | **fail**, identical identities |
+
+The Team mock needed three attempts:
+1. `mock-team/`: the Agent finished (299 s), but the user paused the session and the host process was
+   interrupted. The collector and verifier never started, so this run is incomplete.
+2. `mock-team-2/`: the Agent hit the 300 s timeout, so the collector and verifier did not start.
+   This was an infrastructure timeout, not a candidate verdict.
+3. `mock-team-3/`: the Agent timeout was raised to 600 s, and the run completed.
+
+Both incomplete attempts are retained. For this task the agent phase takes 280–313 s, close to the
+300 s limit, mostly for copying the 3,796-file workspace. The collector emits whole-file hunks, as for
+JavaParser, and the only content change is the appended marker comment. Decoded results:
+`mocks-junit-decode-react-plan.json` and `mocks-junit-decode-team-3.json`.
+
+All 22 stage-7a containers are retained with `Running=false` (`container-audit-stage7a.json`).
+Verifier, Agent, collector and probe containers ran with network `none`; preparation and JAR-extraction
+containers used `bridge`. Resource use was measured only as elapsed time under 2 CPU / 4 GiB limits;
+actual CPU and memory were not sampled. D: free space was 79.67 GB at stage start and 75.78 GB at the
+end (about 3.9 GB of growth, including images).
+
+These runs are non-score plumbing. The marker patch is expected to fail, and a completed pipeline is
+not a solution. No public capability, cost or general-sandbox claim follows from them.

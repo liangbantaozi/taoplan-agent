@@ -96,7 +96,13 @@ class PublicBenchmarkTaskSpecTest {
         var gradle = synthetic(PublicBenchmarkTaskSpec.catalog().get(4), "p.SwitchTest > race", "p.SwitchTest > normal");
         assertTrue(gradle.grade(xmlReport("p.SwitchTest", "race", "pass") + xmlReport("p.SwitchTest", "normal", "pass"), 0, false).passed());
         assertFalse(gradle.grade("p.SwitchTest > race PASSED\nBUILD SUCCESS\n", 0, false).complete());
-        assertTrue(ant.testScript().contains("<formatter type=\"xml\"/>"));
+        String antScript = ant.testScript();
+        var encoded = java.util.regex.Pattern.compile("printf '%s' '([A-Za-z0-9+/=]+)' \\| base64 -d").matcher(antScript);
+        assertTrue(encoded.find());
+        String antXml = new String(java.util.Base64.getDecoder().decode(encoded.group(1)), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(antXml.contains("<formatter type=\"xml\"/>"));
+        assertTrue(antXml.contains("<test name=\"lombok.transform.TestWithDelombok\""));
+        assertFalse(antScript.contains("<project"));
         assertTrue(gradle.testScript().contains("--offline --no-daemon --rerun-tasks"));
         assertFalse(gradle.testScript().contains("rm "));
     }
