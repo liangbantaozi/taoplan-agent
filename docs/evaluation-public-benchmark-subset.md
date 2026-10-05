@@ -879,3 +879,67 @@ verified). Cumulative growth since the reference point is 24.79 GB (23.08 GiB of
 
 These runs are non-score plumbing. The marker patch is expected to fail, and a completed pipeline is
 not a solution. No public capability, cost or general-sandbox claim follows from them.
+
+### Druid-13704 preparation, controls and three-mode mock (stage 7c, 2026-10-05)
+
+Evidence root: `D:/codextest/taoplan-eval-work/stage1l-druid-20261005`. The user authorized this task
+under the shared active-work cap (28,800 s) and a growth cap raised to 45 GiB.
+- In the stage session the user also approved two items:
+  - repository.mulesoft.org, for `org.hyperic` (sigar) artifacts only, in the preparation container;
+  - a Java-only subset of `gold.patch` as the gold-equivalent candidate. The documentation hunk is
+    omitted because candidate patches may only touch Java production paths.
+- The stage sub-conversation paused once at the user's request and later stopped at its usage limit.
+  Its queued Plan/Team mocks finished unattended. The main conversation then independently decoded the
+  results, audited the containers and wrote this section.
+- No repository code changed in this stage. Real-provider calls stay at 119 (none in this stage).
+- No deletion or push was performed.
+
+- **Source.**
+  - An official shallow fetch pins the source to `51dfde02840017092486fb75be2b16566aff6a19`, under
+    Apache-2.0.
+  - The tree has 9,757 files. The two upstream symlinks are regular placeholder files.
+  - The reviewed environment edit bumps `pom.xml` from 1.5-SNAPSHOT to 1.5.
+  - Task files are exact LF Git blobs from environment revision `6e08cbcd…`. `tests.json` SHA-256:
+    `d2ad86ef…483e`.
+- **Dependencies.**
+  - Preparation container: bridge network, 2 CPU, 4 GiB, 256 PIDs, 448 s.
+  - It ran `install -pl processing -am` (327 s), then an online test and an adapter-shaped offline
+    test, both passing.
+  - It requested 1,566 URLs from Maven Central and 4 from mulesoft (`org/hyperic` only). Peak usage:
+    2.32 GiB, 90 PIDs.
+- **Images.**
+  - Verifier: `sha256:01e34ccb…8738`. Agent: `sha256:40d79442…c548`.
+  - Host and in-image JAR: `8d7f7623…4401`, built from unmodified HEAD `3fd8981`.
+  - Spec fingerprint: `1b529a9f…60be`.
+  - Scope: `processing/src/main/java/`. Mock marker: `PostAggregatorIds.java`.
+
+| Control | Work dir | Verdict | Fresh XML | F2P `ArithmeticPostAggregatorTest#testPow` | P2P `testDiv`, `testQuotient` |
+|---|---|---|---|---|---|
+| baseline | `control-baseline/` | completed / pass (expected baseline) | 3 blocks, 3 cases | error (`Unknown operation[pow]`) | pass |
+| gold | `control-gold/` | completed / pass | 3 blocks, 3 cases | pass | pass |
+| gold-equivalent candidate | `control-candidate/` (Java-only gold subset) | completed / pass | 3 blocks, 3 cases | pass | pass |
+
+Each selector runs as its own Maven invocation, which is why every run has three single-case XML blocks.
+- The main conversation's decoder (`main-verify-7c.json`) found no duplicates, missing selectors or
+  stale XML.
+- Each control took 214–252 s, with a peak of about 1.6 GiB.
+- `requireAgentControls` accepts the bound results for this verifier ID.
+
+| Mode | process/run | infrastructure/control | candidate evalVerdict |
+|---|---|---|---|
+| ReAct (`mock-react/`) | pipeline exit 0 (1,450 s); Agent completed in 1,139 s (timeout 1,500 s); collector changed only `PostAggregatorIds.java` (marker line) | Agent `40d79442…`, verifier `01e34ccb…`, spec `1b529a9f…`; containers Running=false, retained | **fail**: testPow error, P2P pass |
+| Plan (`mock-plan/`) | pipeline exit 0 (1,290 s); Agent 1,021 s (timeout 2,400 s) | same | **fail**, identical identities |
+| Team (`mock-team/`) | pipeline exit 0 (1,240 s); Agent 987 s (timeout 2,400 s) | same | **fail**, identical identities |
+
+- **Agent timeout.** Druid's Agent phase takes about 1,000–1,150 s, because the 9.8k-file tree is copied
+  over the Windows bind mount. Use `--agent-timeout-seconds 2400`; ReAct ran at 1,500 s, close to the
+  limit.
+- **Collector.** It handled 19,514 files and 205 MB, within its 25,000-file and 512 MiB limits.
+- **Containers.** All 17 stage-7c containers are retained with `Running=false`
+  (`container-audit-stage7c.json`). The preparation container used `bridge`; all others used `none`.
+- **Disk.** Measured stage growth is about 5.4 GB: 3.60 GB before the pause and 1.78 GB after the
+  resume. D: free space rose by about 12 GB while the stage was paused because of host-side changes,
+  so the cumulative "growth since reference" figure is no longer a reliable measure.
+
+These runs are non-score plumbing. The marker patch is expected to fail, and a completed pipeline is
+not a solution. No public capability, cost or general-sandbox claim follows from them.
