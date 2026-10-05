@@ -73,6 +73,11 @@ class PublicBenchmarkTaskSpecTest {
     @Test void mavenClassAndShortClassMethodSelectorsUseActualCases() {
         var id = PublicBenchmarkTaskSpec.catalog().get(1);
         var classes = synthetic(id, "NodeTest", "NodePositionTest");
+        assertTrue(classes.testScript().contains("./mvnw -o install -B -pl 'javaparser-core-testing' -DskipTests -am || exit 23;"));
+        assertFalse(classes.testScript().contains(" clean "));
+        assertTrue(classes.testScript().contains("javaparser-core-testing/target/surefire-reports"));
+        assertTrue(classes.testScript().contains("[ \"$f\" -nt '"));
+        assertFalse(classes.testScript().contains("-Dsurefire.reportsDirectory="));
         String output = xmlReport("com.example.NodeTest", "one", "pass")
                 + xmlReport("com.example.NodeTest", "two", "pass")
                 + xmlReport("com.example.NodePositionTest", "one", "pass");
@@ -94,6 +99,17 @@ class PublicBenchmarkTaskSpecTest {
         assertTrue(ant.testScript().contains("<formatter type=\"xml\"/>"));
         assertTrue(gradle.testScript().contains("--offline --no-daemon --rerun-tasks"));
         assertFalse(gradle.testScript().contains("rm "));
+    }
+
+    @Test void mavenClassSelectorIncludesFailuresInNestedJunitClasses() {
+        var classes = synthetic(PublicBenchmarkTaskSpec.catalog().get(1), "NodeTest", "NodePositionTest");
+        String output = xmlReport("com.github.javaparser.ast.NodeTest$IteratorTest", "broken", "fail")
+                + xmlReport("com.github.javaparser.ast.NodeTest$OtherTest", "normal", "pass")
+                + xmlReport("com.github.javaparser.ast.NodePositionTest", "position", "pass");
+        assertTrue(classes.grade(output, 1, true).passed());
+        assertFalse(classes.grade(output, 0, false).passed());
+        assertFalse(classes.grade(xmlReport("other.NotNodeTest", "broken", "fail")
+                + xmlReport("p.NodePositionTest", "position", "pass"), 1, true).complete());
     }
 
     @Test void allThreeControlsBindCurrentSpecAndVerifierImage() throws Exception {

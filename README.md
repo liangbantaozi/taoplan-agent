@@ -81,9 +81,15 @@ these mock observations are not real-model capability or billing results.
 
 Public stage 1L adds five pinned candidate task identities, operator preparation/control gates,
 JUnit XML selector grading and explicit multi-task/mode mappings. The four new environments are
-not prepared or runtime-accepted; image templates are unbuilt. Offline checks pass (51 public Java
+not all prepared or runtime-accepted: only JavaParser has prepared source/dependencies, images and real
+controls (below); Lombok, Druid and RxJava remain unprepared. Offline checks pass (51 public Java
 tests; separate 17 Python tests; fresh own matrix 71 PASS/19 N/A). See the
 [1L/R1 checkpoint](docs/evaluation-public-benchmark-subset.md#1l-and-r1-validation-checkpoint-2026-10-05).
+JavaParser real preparation exposed and fixed dependent-module rebuilding, fresh Surefire XML collection
+and nested-class matching (27 targeted tests pass). Its repaired baseline, gold and gold-equivalent
+candidate controls have since passed against one verifier ID. Offline ReAct/Plan/Team mock trials completed with candidate verdict fail (deterministic non-solution marker); no solution or capability result is claimed.
+This is offline evaluation-platform plumbing only: real-model/live runs and the other public tasks still
+need separate authorization. See the [JavaParser checkpoint](docs/evaluation-public-benchmark-subset.md#javaparser-4538-preparation-checkpoint-2026-10-05-1302-cst).
 
 ## Quick start
 

@@ -195,12 +195,21 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
         String reports = "/tmp/taoplan-reports-" + UUID.randomUUID();
         StringBuilder script = new StringBuilder("mkdir -p '" + reports + "'; rc=0; ");
         if (identity.build() == Build.MAVEN || identity.build() == Build.MAVEN_WRAPPER) {
+            // JavaParser tests consume the installed core artifact. Rebuild after applying the
+            // candidate/test patches, as its upstream evaluator does, without deleting outputs.
+            if (identity.build() == Build.MAVEN_WRAPPER) {
+                script.append("./mvnw -o install -B -pl '").append(identity.module())
+                        .append("' -DskipTests -am || exit 23; ");
+            }
             for (int i = 0; i < selectors.size(); i++) {
-                String report = reports + "/" + i;
+                String marker = reports + "/" + i + ".started";
+                script.append("touch '").append(marker).append("'; ");
                 script.append(identity.build() == Build.MAVEN ? "/usr/share/maven/bin/mvn" : "./mvnw")
                         .append(" -o test -B -pl '").append(identity.module()).append("' '-Dtest=")
-                        .append(selectors.get(i).value()).append("' '-Dsurefire.reportsDirectory=")
-                        .append(report).append("' || rc=1; ").append(exportReports(report));
+                        .append(selectors.get(i).value()).append("' || rc=1; ")
+                        // reportsDirectory is not a Surefire user property in these upstream POMs.
+                        // Select only XML freshly written after this command's unique marker.
+                        .append(exportReports(identity.module() + "/target/surefire-reports", marker));
             }
         } else if (identity.build() == Build.GRADLE) {
             String init = "allprojects { tasks.withType(Test) { reports.junitXml.destination = file('" + reports + "') } }";
@@ -226,7 +235,12 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
     }
 
     private static String exportReports(String directory) {
+        return exportReports(directory, null);
+    }
+
+    private static String exportReports(String directory, String newerThan) {
         return "for f in '" + directory + "'/TEST-*.xml; do [ -f \"$f\" ] || continue; "
+                + (newerThan == null ? "" : "[ \"$f\" -nt '" + newerThan + "' ] || continue; ")
                 + "printf '\\nTAOPLAN_JUNIT '; base64 -w 0 \"$f\"; printf '\\n'; done; ";
     }
 
@@ -261,8 +275,7 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
         boolean expected = true;
         for (Selector selector : selectors) {
             String key = selectorKey(identity.build(), selector.value());
-            List<String> matching = outcomes.entrySet().stream().filter(e -> key.contains("#") ? (e.getKey().equals(key) || e.getKey().endsWith("." + key))
-                    : e.getKey().startsWith(key + "#") || e.getKey().matches(".*\\." + java.util.regex.Pattern.quote(key) + "#.*"))
+            List<String> matching = outcomes.entrySet().stream().filter(e -> matchesSelector(key, e.getKey()))
                     .map(Map.Entry::getValue).toList();
             if (matching.isEmpty() || matching.contains("skip")) { expected = false; continue; }
             executed++;
@@ -275,6 +288,17 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
         return new Grade(executed, successful, complete, passed,
                 "executed selected tests=" + executed + "/" + selectors.size() + ", successful=" + successful
                         + (malformed ? "; invalid/duplicate XML reports" : ""));
+    }
+
+    private static boolean matchesSelector(String selector, String test) {
+        String[] selected = selector.split("#", 2);
+        String[] actual = test.split("#", 2);
+        String clazz = actual[0];
+        // Maven's short class selectors include that class's JUnit nested classes.
+        if (!selected[0].contains(".")) clazz = clazz.substring(clazz.lastIndexOf('.') + 1);
+        boolean classMatches = clazz.equals(selected[0])
+                || (selected.length == 1 && clazz.startsWith(selected[0] + "$"));
+        return classMatches && (selected.length == 1 || selected[1].equals(actual[1]));
     }
 
     private static String selectorKey(Build build, String value) {

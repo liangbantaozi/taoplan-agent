@@ -126,6 +126,28 @@ class PublicBenchmarkAgentPipelineRunnerTest {
     }
 
     @Test
+    void collectorToleratesUnchangedSpacedPathButRejectsChangedSpacedPath() throws Exception {
+        Fixture fixture = fixture("gson/src/main/java/com/google/gson/GsonBuilder.java");
+        String spaced = "gson/src/main/java/com/google/gson/Spaced Name.java";
+        Files.writeString(fixture.repository().resolve(spaced), "class Spaced {}\n");
+        Files.writeString(fixture.baseline().resolve(spaced), "class Spaced {}\n");
+        Path source = fixture.repository().resolve("gson/src/main/java/com/google/gson/GsonBuilder.java");
+        Files.writeString(source, Files.readString(source) + "// marker\n");
+
+        var collected = PublicBenchmarkCandidateCollector.collect(fixture.baseline(), fixture.workspaceMount());
+        assertEquals(List.of("gson/src/main/java/com/google/gson/GsonBuilder.java"), collected.changedPaths());
+        assertFalse(new String(collected.patch(), StandardCharsets.UTF_8).contains("Spaced Name"));
+
+        Files.writeString(fixture.repository().resolve(spaced), "class Spaced { int x; }\n");
+        Path patch = temp.resolve("spaced.patch");
+        assertThrows(IllegalArgumentException.class, () ->
+                PublicBenchmarkAgentPipelineRunner.collectCandidate(fixture.baseline(),
+                        fixture.workspaceMount(), fixture.agentOutput(), patch,
+                        temp.resolve("spaced-evidence.json"), "trusted-verifier:image"));
+        assertFalse(Files.exists(patch));
+    }
+
+    @Test
     void collectorRejectsOversizedChangedSourceBeforePatchCreation() throws Exception {
         Fixture fixture = fixture("gson/src/main/java/com/google/gson/GsonBuilder.java");
         Path source = fixture.repository().resolve("gson/src/main/java/com/google/gson/GsonBuilder.java");

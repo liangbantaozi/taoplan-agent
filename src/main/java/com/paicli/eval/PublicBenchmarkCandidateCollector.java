@@ -118,8 +118,9 @@ final class PublicBenchmarkCandidateCollector {
                 }
                 budget.file(attributes.size());
                 String value = portable(relative);
-                if (value.isBlank() || value.contains("\n") || value.contains("\r") || value.contains("\t")
-                        || value.contains(" ")) {
+                // Unchanged upstream files may contain spaces (JavaParser issue2489 resource);
+                // changed paths still pass the strict validateCandidatePath allow-list.
+                if (value.isBlank() || value.contains("\n") || value.contains("\r") || value.contains("\t")) {
                     throw new IllegalArgumentException("candidate tree contains an unsupported path: " + value);
                 }
                 files.put(value, path);

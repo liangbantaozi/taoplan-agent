@@ -6,7 +6,7 @@ ARG BASE_COMMIT
 ARG BASELINE_TREE_SHA256
 ARG TASK_JDK
 LABEL com.paicli.eval.purpose="offline-non-score-verifier"
-RUN set -eu; \
+RUN set -eu; export LC_ALL=C; \
     test "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')" = "$TASK_JDK"; \
     test "$(git -c safe.directory=/testbed -C /testbed rev-parse HEAD)" = "$BASE_COMMIT"; \
     test ! -e /gold.patch; test ! -e /test.patch; \

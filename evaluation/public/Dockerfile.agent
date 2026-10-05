@@ -14,7 +14,7 @@ LABEL com.paicli.eval.backend="mock" \
 # Official, reviewed build-file changes are retained identically for Agent and collector.
 COPY --from=task-source --chown=65532:65532 /testbed /testbed
 COPY --chown=65532:65532 tao-plan-agent.jar /opt/taoplan/tao-plan-agent.jar
-RUN set -eu; \
+RUN set -eu; export LC_ALL=C; \
     test "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')" = "17"; \
     test "$(git -c safe.directory=/testbed -C /testbed rev-parse HEAD)" = "$BASE_COMMIT"; \
     test ! -e /testbed/gold.patch; test ! -e /testbed/test.patch; \

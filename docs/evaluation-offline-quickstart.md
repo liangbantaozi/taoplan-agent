@@ -205,3 +205,25 @@ Fresh 2026-10-05 `-OwnCases` acceptance:
 Separate public Java regression: 51 PASS; Python tests: 17 PASS; wrapper function checks: 7 PASS.
 These are independent batches, not one summed test count. See the
 [1L/R1 evidence checkpoint](evaluation-public-benchmark-subset.md#1l-and-r1-validation-checkpoint-2026-10-05).
+
+
+JavaParser-4538 is in a separately authorized real-preparation stage. Its images exist, but the first
+baseline is retained as infrastructure failure and no public manifest is ready for Agent runs.
+Latest targeted validation is 27 PASS in `stage1l-javaparser-20261005/reports-nested-xml/`.
+The repaired adapter rebuilds dependent modules offline without `clean`, reads only fresh standard
+Surefire XML and recognizes nested classes. At the 13:01 CST checkpoint Docker was stopped;
+resume with new baseline/gold/candidate work directories after restoring the existing engine,
+then reconcile/rebuild the Agent JAR before three-mode mock. Do not reuse the failed baseline as
+control evidence or reset the cumulative 15 GiB/two-hour active-work budget. See the
+[JavaParser checkpoint](evaluation-public-benchmark-subset.md#javaparser-4538-preparation-checkpoint-2026-10-05-1302-cst).
+Update 14:07 CST: with the existing engine restored, the repaired baseline (expected F2P failure, P2P
+pass), gold and gold-equivalent candidate controls passed in `control-*-v2/` against a single verifier
+ID. They are now bound in the preparation record. The Agent JAR rebuild and the three-mode mock remain
+pending.
+Update 14:44 CST: Agent image rebuilt (`agent-stage2l-r2`, JAR `1cee648e…` after a collector fix for
+unchanged upstream paths containing spaces; 14 targeted PASS). ReAct/Plan/Team mock all completed with
+candidate verdict **fail** (marker patch, NodeTest 17/18, NodePositionTest 7/7); provider calls 0.
+Update 14:50 CST: final verification passed. The 13:01 statement above that no manifest is ready for
+Agent runs is superseded: controls are bound and three-mode mock evidence exists for JavaParser only.
+The JAR comparison shows that only collector classes changed, so the controls stay valid. All containers
+are stopped and retained. Live/real-model runs and the other public tasks remain unauthorized.

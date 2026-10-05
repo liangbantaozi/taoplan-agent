@@ -586,3 +586,124 @@ These batches are separate and must not be summed. No Docker container was creat
 provider was called, and no installation/download, deletion, commit or push occurred in this
 checkpoint. The remaining-four-task source/license/image preparation and real baseline/control
 acceptance, live calibration and capability/cost evidence remain open.
+
+
+### JavaParser-4538 preparation checkpoint (2026-10-05 13:02 CST)
+
+Evidence root: `D:/codextest/taoplan-eval-work/stage1l-javaparser-20261005`.
+This separately authorized stage covers only JavaParser-4538, with a cumulative 15 GiB growth
+threshold and two hours of active work (quota waits excluded). It does not authorize the other
+three new tasks or any live provider. No deletion, commit or push was performed.
+
+- Official shallow Git source is pinned to `e0eb16b8870fc05c03ab794e502dd76f97422e26`.
+  Its LICENSE offers Apache-2.0 or LGPL; this local experiment records the Apache-2.0 choice.
+  The official dataset API/card pins `846e647b9f33c0b51b739d005d13d85493c9af09` and declares MIT.
+  Independent extraction of this row from that dataset revision remains unverified (row API timeout).
+  The task files are instead bound to environment revision `6e08cbcd763c869abd7aae4bcb9e1b3991180777`;
+  no separate environment license was found. `provenance/operator-review.json` explicitly records
+  these gaps and acceptance for local non-score mock plumbing, not provenance certification or redistribution.
+- Maven 3.9.9 was downloaded from Maven Central and checked against its official SHA-512.
+  Preseeding the wrapper avoids its temporary-directory deletion path. Dependencies were prepared
+  in a named container and copied separately into a clean-source image; no hidden patches enter
+  either build context. Source scope is `javaparser-core/src/main/java/`; the mock marker is the
+  existing `com/github/javaparser/Position.java` under that root.
+- Both generic templates were actually built for this task. Tree hashing now fixes `LC_ALL=C`;
+  a long-path-safe host inventory and image agree on 2,573 files / 33,795,096 logical bytes and
+  tree hash `ce5cc03f752cc53d7686798177180830ad7ada76fb542be82086cd3f01e6e86a`.
+  Failed Windows checkout, CRLF preparation script and first hash-check artifacts remain retained.
+- The first offline baseline ran tests but returned `ERROR/NOT_EVALUATED/INFRA_ERROR`, because
+  Surefire did not honor `-Dsurefire.reportsDirectory` as a user property. Console observations
+  (NodeTest nested cases: 18 tests, one error; NodePositionTest: 7 passes) are diagnostic only;
+  they do not replace the missing XML acceptance evidence.
+- The adapter now rebuilds JavaParser's dependent core artifact with offline `install -DskipTests -am`
+  after patch application, without `clean`; exports standard Surefire XML only when newer than a
+  unique per-invocation marker; and includes nested JUnit classes under class selectors.
+  Independent latest batch: `adapter-nested-xml.log` / `reports-nested-xml/`, 27 PASS, zero skips,
+  at 13:01:59 CST. Earlier 23/26 batches are separate and must not be added to this count.
+- At 13:01 CST, elevated checks found no stage processes, a stopped `com.docker.service` and no
+  `dockerDesktopLinuxEngine` pipe. Docker configuration was not changed. Repaired baseline,
+  gold, gold-equivalent candidate control and ReAct/Plan/Team mock trials remain **unexecuted**.
+  The prepared Agent image contains an older JAR; reconcile its hash/rebuild it before Agent trials.
+  Control paths in the preparation record remain empty. This task is not frozen or runtime-accepted.
+
+Resume from `checkpoint-latest.json`; retain all failed evidence and use new work directories.
+Once the existing Docker engine is available, rerun baseline, gold and candidate controls against
+one resolved verifier ID and current spec fingerprint, then rebuild the Agent image with the current
+JAR and execute three mock modes. Independently inspect and retain all stage containers; build
+containers were retained, but a complete fresh inventory is unavailable while the engine is stopped.
+Real provider calls remain zero; no public capability or cost result has been established.
+
+#### JavaParser-4538 control acceptance (2026-10-05 14:07 CST)
+
+The existing Docker Desktop engine was available again (server 29.6.1, storage unchanged). Using
+host JAR `7572697e…ae24f` (unchanged source since the 27-PASS batch), three controls ran in new work
+directories against verifier `sha256:748a775293d6a41904628c7cecc1e4a6ba62378c9dc047bc7b5b6ee585c93fa3`
+and spec fingerprint `9a179c99eaafe7646855334d9d79f6268315a6b5b96a6d4f991dcd5456576dbd`:
+
+| Control | Work dir | Verdict | NodeTest (F2P) | NodePositionTest (P2P) |
+|---|---|---|---|---|
+| baseline | `control-baseline-v2/` | completed / pass (expected baseline) | 18 cases, 1 error (`PostOrderIteratorTest#rootHasNoChild`) | 7/7 pass |
+| gold | `control-gold-v2/` | completed / pass | 18/18 pass | 7/7 pass |
+| gold-equivalent candidate | `control-candidate-v2/` (independent copy, same SHA-256 as `gold.patch`) | completed / pass | 18/18 pass | 7/7 pass |
+
+An independent decoder (`verify_junit.py`) confirmed for each run: four fresh XML blocks from this
+invocation, 25 unique test identities, no duplicates, no zero-test selector. The case counts match
+the Maven console. Preseeded image reports are excluded by the per-invocation marker. All three
+verifier containers are retained with `Running=false`. Result paths are bound in
+`task/public-task-preparation.json`, and production `requireAgentControls` accepts them for
+this verifier ID. The earlier `control-baseline/` INFRA_ERROR remains retained, not accepted.
+Agent image reconciliation and the ReAct/Plan/Team mock trials are still unexecuted.
+
+#### JavaParser-4538 Agent image and three-mode mock (2026-10-05 14:44 CST)
+
+The first rebuilt Agent image (`agent-stage2l`, `sha256:29e38378…`, in-image JAR `7572697e…`) reached
+the collector in ReAct, which rejected the run: the upstream tree contains the unchanged resource
+`javaparser-symbol-solver-testing/src/test/resources/issue2489/ObjectContextDecorator .java`, and the
+collector refused every path containing a space. This evidence is retained in `mock-react-stage2/`
+(Agent completed, collector rejected, verifier not started). `PublicBenchmarkCandidateCollector` now
+tolerates spaces in unchanged paths only; changed paths still pass the strict
+`validateCandidatePath` allow-list, so a changed spaced path is rejected before patch creation. Targeted
+batch `PublicBenchmarkAgentPipelineRunnerTest`: 14 PASS (13 existing + 1 new), separate from earlier
+batches. The change does not touch baseline/gold/mock-candidate verifier paths, so the 14:07 controls stay
+valid; the spec fingerprint and `requireAgentControls` were rechecked with the new JAR.
+
+New host JAR `1cee648e…76ea` (`build-stage2/`); Agent image `agent-stage2l-r2`
+`sha256:a86582b987ed970ec245e0f4e69400981a7e5e134841a6474f636b58d79fa463`, in-image JAR extracted and
+hashed equal. Older images (`agent-stage1l` = `agent-stage1l-old-jar5ab25c28`, `agent-stage2l`) are retained.
+
+| Mode | process/run | infrastructure/control | candidate evalVerdict |
+|---|---|---|---|
+| ReAct (`mock-react-stage2-r2/`) | pipeline exit 0, Agent completed, collector changed only `Position.java` | Agent `a86582b9…`, verifier `748a7752…`, spec `9a179c99…`; 3 containers Running=false, retained | **fail**: NodeTest 17/18 (`PostOrderIteratorTest#rootHasNoChild` error), NodePositionTest 7/7 |
+| Plan (`mock-plan-stage2-r2/`) | same | same | **fail**, identical test identities |
+| Team (`mock-team-stage2-r2/`) | same | same | **fail**, identical test identities |
+
+Each verifier log was decoded independently (`stage2-junit-decode.json`): four fresh XML blocks, 25 unique
+cases, no duplicates/zero-test selectors. The deterministic mock writes a non-solution marker, so the
+failure is the expected outcome; completed pipelines are not solutions. Real provider calls 0,
+`scoreEligible=false`. Evidence root: `D:/codextest/taoplan-eval-work/stage1l-javaparser-20261005`.
+
+#### JavaParser-4538 final verification (2026-10-05 14:50 CST)
+
+The main conversation re-checked stage 2 independently (`stage2-main-verify.json`):
+- **Test identities.** All three verifier logs decode to the same 25 identities.
+- **Result fields.** `result.json` fields match the spec fingerprint, the tests hash and the verifier ID, and confirm the container stopped.
+- **Candidate patches.** All three patches add only the `TAOPLAN_PUBLIC_AGENT_PLUMBING_SMOKE` marker line to `Position.java`.
+- **JAR differences.** An entry-by-entry comparison of JAR `7572697e…` and JAR `1cee648e…` shows two kinds of difference:
+  - the `PublicBenchmarkCandidateCollector*` classes;
+  - the embedded POM, which differs only in its build directory.
+
+  Runner, verifier and task-spec classes are byte-identical, so the 14:07 controls remain valid for the
+  final JAR. The in-image JAR differs from the `7572697e…` hash in the stage-2 instruction. This
+  deviation is accepted: the plan requires the latest host JAR, and that JAR is `1cee648e…` after the
+  collector fix. The `7572697e…` image is also retained.
+- **Containers.** All 13 stage-2 containers and the three stage-1 control containers exist with
+  `Running=false`; none are running.
+
+Residual gaps:
+- `PublicBenchmarkDockerIsolationTest` (explicit Docker opt-in, Gson fixture) was not rerun after the
+  collector change.
+- The provenance gaps listed in `operator-review.json` remain.
+
+This checkpoint delivers offline evaluation-platform plumbing for one public task. It is not a solution,
+real-model capability, cost result or general sandbox. The other public tasks and any live or real-model
+evaluation still require separate authorization.

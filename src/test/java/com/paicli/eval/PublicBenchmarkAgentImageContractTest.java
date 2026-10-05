@@ -13,6 +13,18 @@ class PublicBenchmarkAgentImageContractTest {
             "evaluation/public/pilot/google__gson-2479/Dockerfile.agent-java17");
 
     @Test
+    void genericTemplatesUseDeterministicTreeHashAndExplicitReviewedInputs() throws Exception {
+        for (String name : new String[]{"Dockerfile.agent", "Dockerfile.verifier-offline"}) {
+            String text = Files.readString(Path.of("evaluation/public", name));
+            assertTrue(text.contains("export LC_ALL=C;"));
+            assertTrue(text.contains("$BASELINE_TREE_SHA256"));
+            assertTrue(text.contains("$BASE_COMMIT"));
+            assertFalse(text.contains("COPY . "));
+            assertFalse(text.contains("rm -"));
+        }
+    }
+
+    @Test
     void pinsAuditedTaskSourceJava17AndMockOnlyRuntime() throws Exception {
         String dockerfile = Files.readString(DOCKERFILE);
 
