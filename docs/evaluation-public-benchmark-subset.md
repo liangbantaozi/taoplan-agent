@@ -699,10 +699,15 @@ The main conversation re-checked stage 2 independently (`stage2-main-verify.json
 - **Containers.** All 13 stage-2 containers and the three stage-1 control containers exist with
   `Running=false`; none are running.
 
-Residual gaps:
-- `PublicBenchmarkDockerIsolationTest` (explicit Docker opt-in, Gson fixture) was not rerun after the
-  collector change.
-- The provenance gaps listed in `operator-review.json` remain.
+Update 15:11 CST: after the collector change, `PublicBenchmarkDockerIsolationTest` was rerun with
+explicit Docker opt-in and the local Gson images (only inspected, never pulled):
+- **Result.** 5 tests, 0 failures, 0 errors, 0 skipped, from the fresh report in `stage4-docker/build/surefire-reports/`. This is a separate batch and is not added to the 27- or 14-test batches.
+- **Embedded mock E2E.** The marker candidate stayed completed/fail, as the test expects.
+- **Containers.** All 8 new containers have `Running=false`, network `none`, and are retained. The exit code 137 values come from the deliberate timeout stops.
+
+The isolation probes remain limited.
+
+Residual gap: the provenance gaps listed in `operator-review.json` remain.
 
 This checkpoint delivers offline evaluation-platform plumbing for one public task. It is not a solution,
 real-model capability, cost result or general sandbox. The other public tasks and any live or real-model
