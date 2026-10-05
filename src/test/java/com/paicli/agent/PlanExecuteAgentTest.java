@@ -131,6 +131,26 @@ class PlanExecuteAgentTest {
     }
 
     @Test
+    void shouldKeepStreamedTaskOutputInFinalSummaryWhenRequested() throws Exception {
+        StubGLMClient llmClient = StubGLMClient.streaming(List.of(
+                StubResponse.streamed(new LlmClient.ChatResponse(
+                        "assistant", "Adder.add 位于 src/main/java/evalfixture/Adder.java", null, 60, 20))
+        ));
+        PlanExecuteAgent agent = new PlanExecuteAgent(
+                llmClient,
+                new ToolRegistry(),
+                new StubPlanner(llmClient),
+                null,
+                (goal, plan) -> PlanExecuteAgent.PlanReviewDecision.execute()
+        );
+        agent.setReturnStreamedTaskOutputs(true);
+
+        String result = agent.run("定位 Adder.add");
+
+        assertTrue(result.contains("src/main/java/evalfixture/Adder.java"), result);
+    }
+
+    @Test
     void shouldNotPrintEmptyTaskReasoningHeadingAndShouldUseOutputLabel() throws Exception {
         StubGLMClient llmClient = StubGLMClient.streaming(List.of(
                 StubResponse.scripted(

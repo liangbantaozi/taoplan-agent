@@ -37,6 +37,25 @@ def child_environment(source: dict[str, str], bootstrap_home: pathlib.Path,
     return child
 
 
+def java_command(args, repo, case_path, trial_dir, mode,
+                 bootstrap_home, bootstrap_temp, bootstrap_audit) -> list[str]:
+    command = ["java", "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8",
+               "-Dsun.stderr.encoding=UTF-8", f"-Duser.home={bootstrap_home}",
+               f"-Djava.io.tmpdir={bootstrap_temp}", f"-Dpaicli.audit.dir={bootstrap_audit}"]
+    if args.backend == "live":
+        # Agent INFO logs carry model reasoning text; live evidence must not retain raw responses.
+        command.append("-Dpaicli.log.level=ERROR")
+    command += ["-cp", args.classpath, "com.paicli.eval.EvalMain",
+                "--case", str(case_path), "--repo", str(repo),
+                "--trial-dir", str(trial_dir), "--mode", mode,
+                "--backend", args.backend]
+    if args.backend == "live":
+        command.extend(["--provider", args.provider, "--model", args.model])
+        if args.base_url:
+            command.extend(["--base-url", args.base_url])
+    return command
+
+
 def terminate_tree(process: subprocess.Popen) -> None:
     if process.poll() is not None:
         return
@@ -304,17 +323,8 @@ def main() -> int:
                 bootstrap_home.mkdir(parents=True)
                 bootstrap_temp.mkdir(parents=True)
                 bootstrap_audit.mkdir(parents=True)
-                command = ["java", "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8",
-                           "-Dsun.stderr.encoding=UTF-8", f"-Duser.home={bootstrap_home}",
-                           f"-Djava.io.tmpdir={bootstrap_temp}", f"-Dpaicli.audit.dir={bootstrap_audit}",
-                           "-cp", args.classpath, "com.paicli.eval.EvalMain",
-                           "--case", str(case_path), "--repo", str(repo),
-                           "--trial-dir", str(trial_dir), "--mode", mode,
-                           "--backend", args.backend]
-                if args.backend == "live":
-                    command.extend(["--provider", args.provider, "--model", args.model])
-                    if args.base_url:
-                        command.extend(["--base-url", args.base_url])
+                command = java_command(args, repo, case_path, trial_dir, mode,
+                                       bootstrap_home, bootstrap_temp, bootstrap_audit)
                 child_env = child_environment(os.environ, bootstrap_home, bootstrap_temp,
                                               bootstrap_audit, args.backend == "live")
                 trial_started = time.monotonic()

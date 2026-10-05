@@ -122,6 +122,8 @@ public final class EvalTrialRunner {
                             new EvalResult.Evidence("trusted", portable(trustedCopy)),
                             new EvalResult.Evidence("candidate", portable(candidateCopy)),
                             new EvalResult.Evidence("changes", String.join(",", grade.changedPaths())),
+                            new EvalResult.Evidence("readAttempts", String.join(",", registry.readAttempts())),
+                            new EvalResult.Evidence("successfulReads", String.join(",", registry.successfulReads())),
                             new EvalResult.Evidence("backend", backend.id()),
                             new EvalResult.Evidence("provider", backend == EvalBackend.LIVE ? llm.getProviderName() : "mock"),
                             new EvalResult.Evidence("model", llm.getModelName()),
@@ -172,8 +174,13 @@ public final class EvalTrialRunner {
                 }
                 yield agent.run(prompt);
             }
-            case PLAN -> new PlanExecuteAgent(llm, registry, null,
-                    (goal, plan) -> PlanExecuteAgent.PlanReviewDecision.execute(), out).run(prompt);
+            case PLAN -> {
+                PlanExecuteAgent agent = new PlanExecuteAgent(llm, registry, null,
+                        (goal, plan) -> PlanExecuteAgent.PlanReviewDecision.execute(), out);
+                // Live clients stream task output into the discarded `out`; keep it in the graded answer.
+                agent.setReturnStreamedTaskOutputs(true);
+                yield agent.run(prompt);
+            }
             case TEAM -> new AgentOrchestrator(llm, registry, new MemoryManager(llm), out).run(prompt);
         };
     }

@@ -137,9 +137,11 @@ mvn test -DskipTests=false
 ### 评测系统阶段 2b Gate A1：只读 live 校准离线装配
 
 - 默认 backend 仍为 mock；Gate A1 仅实现并用 fake/mock 验证 live 参数装配，没有发起真实模型请求，也不产生费用。
-- live 只允许 `read-only-locate`，工具定义层和执行层都只允许 `read_file`；runner 使用最小子进程环境白名单，不透传其他 provider 密钥。
+- live 只允许 `read-only-locate`；runner 使用最小子进程环境白名单，不透传其他 provider 密钥。Gate A1 时工具只允许 `read_file`，Gate A2 已改为 `read_file` / `list_dir` / `glob_files` 三项（见下）。
 - live 结果只保存脱敏用量与最小状态，不保存原始请求、回答或完整 Trace。Gate A2 必须另行授权，并提供固定 provider/model、数据外发确认和供应商侧硬消费限制。
 - 本地 LLM 调用数、token 和时间预算只能在调用之间停止后续工作，不能替代供应商最终账单限制，也不能宣称为费用硬上限。
+- Gate A2 只读校准（2026-10-05 用户授权，glm / glm-4.5-air，通用端点 `/api/paas/v4`）：live 工具定义与执行层改为 `read_file` / `list_dir` / `glob_files` 三个工作区内只读工具，读取路径按工作区换算；案例升为 `2b-gate-a2-r3`（每 trial 20 次调用 / 60000 token / 16 次工具 / 120 s）；glm 支持 `--base-url`（通用端点）；plan 模式仅在评测中保留流式回答（`PlanExecuteAgent` 新开关，生产默认关闭）。
+- 结果：最终一次运行 react/plan/team 各 1 次，3/3 pass；n=1，不构成能力或费用结论。阶段用量 119 次调用（含 9 次 401）、284,616 token，费用以账单为准。案例提示、工具集和上限是在看到失败后调整的，需在冻结的 r3 上重复运行才能下结论。
 
 ### 第七期：异步执行 + 并行工具调用
 

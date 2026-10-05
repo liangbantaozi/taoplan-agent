@@ -712,3 +712,7 @@ Residual gap: the provenance gaps listed in `operator-review.json` remain.
 This checkpoint delivers offline evaluation-platform plumbing for one public task. It is not a solution,
 real-model capability, cost result or general sandbox. The other public tasks and any live or real-model
 evaluation still require separate authorization.
+
+Note (2026-10-05): the own-case Gate A2 read-only calibration (`read-only-locate-live.json`, n=1,
+3/3 pass) does not touch public tasks. No live provider was used for any public task, and the
+`PublicBenchmark*` classes were not changed by it.

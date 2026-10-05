@@ -111,6 +111,8 @@ public class PlanExecuteAgent {
     private Supplier<String> externalContextSupplier = () -> "";
     private SkillRegistry skillRegistry;
     private SkillContextBuffer skillContextBuffer;
+    /** When true, the returned plan summary keeps task outputs that were already streamed to {@code out}. */
+    private boolean returnStreamedTaskOutputs;
     private final PromptAssembler promptAssembler = PromptAssembler.createDefault();
 
     public PlanExecuteAgent(LlmClient llmClient) {
@@ -182,6 +184,10 @@ public class PlanExecuteAgent {
 
     public void setSkillContextBuffer(SkillContextBuffer skillContextBuffer) {
         this.skillContextBuffer = skillContextBuffer;
+    }
+
+    public void setReturnStreamedTaskOutputs(boolean returnStreamedTaskOutputs) {
+        this.returnStreamedTaskOutputs = returnStreamedTaskOutputs;
     }
 
     private void maybeCompactHistory(List<LlmClient.Message> messages, PrintStream out) {
@@ -944,7 +950,7 @@ public class PlanExecuteAgent {
                 .toList();
 
         for (Task task : leafTasks) {
-            if (Boolean.TRUE.equals(streamedTaskOutputs.get(task.getId()))) {
+            if (!returnStreamedTaskOutputs && Boolean.TRUE.equals(streamedTaskOutputs.get(task.getId()))) {
                 continue;
             }
             if (task.getResult() == null || task.getResult().isBlank()) {
@@ -961,7 +967,7 @@ public class PlanExecuteAgent {
         }
 
         return plan.getAllTasks().stream()
-                .filter(task -> !Boolean.TRUE.equals(streamedTaskOutputs.get(task.getId())))
+                .filter(task -> returnStreamedTaskOutputs || !Boolean.TRUE.equals(streamedTaskOutputs.get(task.getId())))
                 .filter(task -> task.getResult() != null && !task.getResult().isBlank())
                 .reduce((first, second) -> second)
                 .map(Task::getResult)

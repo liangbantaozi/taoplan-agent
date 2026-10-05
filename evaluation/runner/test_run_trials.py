@@ -37,6 +37,18 @@ class RunnerSafetyTest(unittest.TestCase):
                                            pathlib.Path("D:/audit"), False)
         self.assertNotIn("TAOPLAN_EVAL_API_KEY", env)
 
+    def test_live_command_suppresses_agent_info_logs_and_mock_does_not(self):
+        def command(backend):
+            args = Mock(backend=backend, classpath="app.jar", provider="glm", model="m", base_url=None)
+            return run_trials.java_command(args, pathlib.Path("D:/repo"), pathlib.Path("D:/case.json"),
+                                           pathlib.Path("D:/trial"), "react", pathlib.Path("D:/home"),
+                                           pathlib.Path("D:/temp"), pathlib.Path("D:/audit"))
+        live = command("live")
+        self.assertIn("-Dpaicli.log.level=ERROR", live)
+        self.assertLess(live.index("-Dpaicli.log.level=ERROR"), live.index("-cp"))
+        self.assertEqual(["--provider", "glm", "--model", "m"], live[-4:])
+        self.assertNotIn("-Dpaicli.log.level=ERROR", command("mock"))
+
     def test_redacts_credentials(self):
         text = run_trials.redact("Authorization: Bearer abc.def api_key=secret")
         self.assertNotIn("abc.def", text)

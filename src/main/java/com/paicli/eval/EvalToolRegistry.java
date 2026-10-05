@@ -142,11 +142,12 @@ public final class EvalToolRegistry extends HitlToolRegistry {
 
     public List<String> readAttempts() { return List.copyOf(readAttempts); }
     public List<String> writeAttempts() { return List.copyOf(writeAttempts); }
+    public List<String> successfulReads() { return successfulReadPaths.stream().sorted().toList(); }
 
     private void recordReadAttempt(String name, String argumentsJson) {
         if (!"read_file".equals(name)) return;
         try {
-            readAttempts.add(normalizePath(JSON.readTree(argumentsJson).path("path").asText("")));
+            readAttempts.add(normalizeWriteEvidencePath(JSON.readTree(argumentsJson).path("path").asText("")));
         } catch (Exception ignored) { }
     }
 
@@ -177,8 +178,9 @@ public final class EvalToolRegistry extends HitlToolRegistry {
         }
         try {
             JsonNode arguments = JSON.readTree(argumentsJson);
-            String path = normalizePath(arguments.path("path").asText(""));
-            if (!path.isBlank()) successfulReadPaths.add(path);
+            // "./x", "x" and an absolute path inside the workspace are the same read evidence.
+            String path = normalizeWriteEvidencePath(arguments.path("path").asText(""));
+            if (!path.isBlank() && !path.startsWith("[")) successfulReadPaths.add(path);
         } catch (Exception ignored) {
             // Malformed tool arguments cannot become successful-read evidence.
         }

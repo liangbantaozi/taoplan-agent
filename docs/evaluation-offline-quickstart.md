@@ -16,6 +16,12 @@ There is no live/provider/key option. Java defaults to the existing local
 (Java 17+). `mvn.cmd`, `python.exe` (own cases) and `docker` (public/Docker scopes) must
 already be available. Missing dependencies/images fail closed; nothing is installed/downloaded.
 
+The own-case read-only live calibration (Gate A2) is not part of this wrapper. It runs `run_trials.py
+--backend live --confirm-live-readonly` on `read-only-locate-live.json` only (`2b-gate-a2-r3`; live
+tools `read_file`, `list_dir`, `glob_files`; `glm` accepts `--base-url`). Its single 2026-10-05 run
+(3/3 pass, n=1) is not a capability or cost result; see README. The frozen 30-case `-OwnCases` list
+excludes `*-live.json`, so mock matrix results are unaffected.
+
 ## Paths and assembly
 
 Each invocation creates a fresh

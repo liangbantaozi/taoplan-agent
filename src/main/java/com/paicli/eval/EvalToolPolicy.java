@@ -4,7 +4,8 @@ import java.util.Set;
 
 public enum EvalToolPolicy {
     MOCK_CASE(Set.of("read_file", "write_file", "execute_command")),
-    READ_ONLY_LIVE(Set.of("read_file"));
+    /** Local, workspace-confined, read-only discovery; no subprocess, network or index tools. */
+    READ_ONLY_LIVE(Set.of("read_file", "list_dir", "glob_files"));
 
     private final Set<String> allowedTools;
     EvalToolPolicy(Set<String> allowedTools) { this.allowedTools = allowedTools; }
