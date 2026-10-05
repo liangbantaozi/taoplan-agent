@@ -794,3 +794,88 @@ end (about 3.9 GB of growth, including images).
 
 These runs are non-score plumbing. The marker patch is expected to fail, and a completed pipeline is
 not a solution. No public capability, cost or general-sandbox claim follows from them.
+
+### RxJava-7597 preparation, controls and three-mode mock (stage 7b, 2026-10-05)
+
+Evidence root: `D:/codextest/taoplan-eval-work/stage1l-rxjava-20261005`. Authorized by the user
+for this task only, under the shared active-work cap (raised to 28,800 s) and the 30 GiB growth cap
+(see that directory's `stage7b-checkpoint.json`). In this session the user also approved the Gradle
+Plugin Portal (plugins.gradle.org) as a dependency source for the one-time preparation container.
+No deletion of retained evidence, containers or images and no push was performed; real-provider
+calls stay at 119 (none in this stage).
+
+- **Source and provenance.** An official shallow Git fetch pins the source to
+  `13a8d83656940dce0c18e8e0a2a17ac157dd1ddb`, under Apache-2.0.
+  - The repository's `.gitattributes` (`* text=auto`) made the first Windows checkout CRLF. A second
+    official fetch with `core.eol=lf` is used; the CRLF checkout is retained, unused. Host and image
+    agree on 1,959 files and tree hash `74eec944…1397`.
+  - Task files are exact Git blobs from environment revision `6e08cbcd…`; the CRLF worktree copies
+    (whose `tests.json` differs byte-wise) are retained. `tests.json` SHA-256: `5dc6dce1…6fbb4`.
+  - `provenance/operator-review.json` records the remaining gaps: dataset-row binding, issue link,
+    environment license and unlogged redirect targets behind the plugin portal.
+- **Offline dependencies.**
+  - Gradle 7.6.2 comes from services.gradle.org (served via a GitHub release asset); its SHA-256
+    matches the official checksum, as does the tracked `gradle-wrapper.jar`. The zip is pre-placed in
+    the wrapper's distribution directory under `GRADLE_USER_HOME=/opt/gradle-home`, so the wrapper
+    never downloads.
+  - Four of the six build plugins publish markers only on the Gradle Plugin Portal, so `test` cannot
+    even be configured from Maven Central alone.
+  - The upstream `./gradlew --no-daemon test --tests …ObservableSwitchTest` ran once on the clean
+    source in a named preparation container (186 s; limits 2 CPU / 4 GiB / 512 PIDs). It requested
+    204 URLs from plugins.gradle.org and 58 from repo.maven.apache.org and cached 241 module files.
+  - Only `/opt/gradle-home` was copied into the task image; `/testbed` is the pristine source. No
+    tracked file changed. The environment's `build.gradle` testLogging edit is not reproduced, because
+    the adapter reads fresh JUnit XML through its own init script.
+- **Images and scope.**
+  - Verifier: `sha256:43fc0710…66c3` (JDK 11). Agent: `sha256:22d7b9f2…6ec0` (JDK 17).
+  - Scope: `src/main/java/io/reactivex/rxjava3/`; mock marker in
+    `src/main/java/io/reactivex/rxjava3/core/BackpressureOverflowStrategy.java`.
+  - Spec fingerprint: `4b31b939…2281`.
+- **Runner fix.** The first baseline (`control-baseline/`) ended `ERROR/NOT_EVALUATED`: offline
+  compilation succeeded, but the forked Gradle test executor failed with `pthread_create failed (EAGAIN)`
+  under the verifier's fixed `--pids-limit 256`. Post-fix runs peak at 290–294 sampled PIDs.
+  - Fix: `PublicBenchmarkRunner` gives Gradle verifiers 512 PIDs; Maven and Ant keep 256, so the
+    other tasks' verifier commands are unchanged. The spec fingerprint is unaffected.
+  - Targeted batch `PublicBenchmarkRunnerTest` (16, one new) + `PublicBenchmarkTaskSpecTest` (9): 25 PASS.
+  - Host and in-image JAR: `ea8da482…30a0`.
+
+| Control | Work dir | Verdict | Fresh XML (1 block) | F2P `innerOnSubscribeOuterCancelRace` | 56 P2P |
+|---|---|---|---|---|---|
+| baseline | `control-baseline-2/` | completed / pass (expected baseline) | 58 cases: 56 pass, 1 failure, 1 unselected skip | failure | all pass |
+| gold | `control-gold/` | completed / pass | 58: 57 pass, 1 unselected skip | pass | all pass |
+| gold-equivalent candidate | `control-candidate/` (independent copy; same SHA-256 as `gold.patch`) | completed / pass | 58: 57 pass, 1 skip | pass | all pass |
+
+The unselected skip is `announce`, inherited from `RxJavaTest`. The independent decoder
+(`controls-junit-decode.json`) found no duplicates, no missing selectors and no stale XML. Production
+`requireAgentControls` accepts the bound results for this verifier ID. Each control took 84–96 s
+(peak about 1.4 GiB in the 4 GiB container).
+
+**F2P stability.** The selector is named a race test, but its body is single-threaded. Two extra
+baselines and two extra golds ran in new directories (`stability-*`, `stability-junit-decode.json`),
+each recorded separately. All three post-fix baselines failed only F2P with all 56 P2P passing; all
+three golds and the candidate passed all 57. This is n=3 per mode with no inconsistency, not a proof
+of stability, and no passing run was selected from a set.
+
+| Mode | process/run | infrastructure/control | candidate evalVerdict |
+|---|---|---|---|
+| ReAct (`mock-react/`) | pipeline exit 0 (348 s); Agent completed (container 220 s); collector changed only `BackpressureOverflowStrategy.java` (appended marker line) | Agent `22d7b9f2…`, verifier `43fc0710…`, spec `4b31b939…`; containers Running=false, retained | **fail**: F2P failure, 56 P2P pass (58 cases) |
+| Plan (`mock-plan/`) | same (310 s; Agent 204 s); patch byte-identical to ReAct | same | **fail**, identical identities |
+| Team (`mock-team/`) | same (296 s; Agent 200 s); patch byte-identical to ReAct | same | **fail**, identical identities |
+
+All three ran on the first attempt with `--agent-timeout-seconds 600`; no Agent timeout occurred, and
+the Agent phase stayed below the 300 s default. Real provider calls 0, `scoreEligible=false`. The
+collector emits a whole-file hunk whose only content change is the appended marker comment. Decoded
+results: `mocks-junit-decode.json`.
+
+All 21 stage-7b containers are retained with `Running=false` (`container-audit-stage7b.json`), including
+the failed first preparation container (Git Bash rewrote `/prepare.sh` into a Windows path; exit 127,
+nothing ran) and the pre-fix baseline verifier. Verifier, Agent, collector, tree and JAR-extraction
+containers ran with network `none`; the two preparation containers used `bridge`. Resource figures come
+from 8 s `docker stats` samples under 2 CPU / 4 GiB limits: about 200% CPU and ≤1.4 GiB during Gradle
+verification, Agent containers ≤75 MiB. D: free space went from 75.78 GB at stage start to 67.41 GB (8.37 GB). Only about 2.8 GB of that is
+visible: the evidence directory (0.67 GB), retained container layers (about 1.15 GB) and new image
+layers (about 1 GB). The rest is unattributed, most likely Docker Desktop virtual-disk growth (not
+verified). Cumulative growth since the reference point is 24.79 GB (23.08 GiB of the 30 GiB cap).
+
+These runs are non-score plumbing. The marker patch is expected to fail, and a completed pipeline is
+not a solution. No public capability, cost or general-sandbox claim follows from them.

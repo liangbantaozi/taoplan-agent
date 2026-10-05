@@ -215,6 +215,8 @@ These are independent batches, not one summed test count. See the
 
 Lombok-3422 (stage 7a): offline Ant/Ivy verifier and three controls are accepted for mock plumbing; use `stage1l-lombok-20261005/task` with `taoplan-eval/lombok-3422:verifier-stage7a` and `:agent-stage7a`. Its mock agent phase takes about 280–300 s, so pass `--agent-timeout-seconds 600`. See the [Lombok checkpoint](evaluation-public-benchmark-subset.md#lombok-3422-preparation-controls-and-three-mode-mock-stage-7a-2026-10-05).
 
+RxJava-7597 (stage 7b): offline Gradle verifier and three controls are accepted for mock plumbing; use `stage1l-rxjava-20261005/task` with `taoplan-eval/rxjava-7597:verifier-stage7b` and `:agent-stage7b`. Each Gradle verification takes about 85–115 s and needs the 512-PID verifier limit in the current runner; its mock agent phase took 200–220 s, and `--agent-timeout-seconds 600` was used. See the [RxJava checkpoint](evaluation-public-benchmark-subset.md#rxjava-7597-preparation-controls-and-three-mode-mock-stage-7b-2026-10-05).
+
 JavaParser-4538 is in a separately authorized real-preparation stage. Its images exist, but the first
 baseline is retained as infrastructure failure and no public manifest is ready for Agent runs.
 Latest targeted validation is 27 PASS in `stage1l-javaparser-20261005/reports-nested-xml/`.

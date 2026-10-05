@@ -91,6 +91,7 @@ candidate controls have since passed against one verifier ID. Offline ReAct/Plan
 This is offline evaluation-platform plumbing only: real-model/live runs and the other public tasks still
 need separate authorization. See the [JavaParser checkpoint](docs/evaluation-public-benchmark-subset.md#javaparser-4538-preparation-checkpoint-2026-10-05-1302-cst).
 Lombok-3422 (stage 7a) now has offline Ant/Ivy dependencies, verifier/Agent images, and baseline/gold/gold-equivalent controls passing against one verifier ID, after a Windows-host Ant adapter quoting fix; three-mode mock candidates fail as expected (marker patch). See the [Lombok checkpoint](docs/evaluation-public-benchmark-subset.md#lombok-3422-preparation-controls-and-three-mode-mock-stage-7a-2026-10-05).
+RxJava-7597 (stage 7b) now has an offline Gradle 7.6.2 cache (plugin portal approved for preparation only), verifier/Agent images, and baseline/gold/gold-equivalent controls passing against one verifier ID, after giving Gradle verifiers 512 instead of 256 PIDs; the F2P selector behaved consistently in three baseline and three gold runs. Three-mode mock candidates fail as expected (marker patch). See the [RxJava checkpoint](docs/evaluation-public-benchmark-subset.md#rxjava-7597-preparation-controls-and-three-mode-mock-stage-7b-2026-10-05).
 
 ## Quick start
 

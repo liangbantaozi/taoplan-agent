@@ -157,8 +157,10 @@ public final class PublicBenchmarkRunner {
         }
         if (solutionPatch != null) script += "git apply /solution.patch || exit 20; ";
         script += "git apply /test.patch || exit 21; " + spec.testScript();
+        // Gradle's build daemon plus its forked test executor exceed 256 threads (RxJava baseline: EAGAIN).
+        String pids = spec.identity().build() == PublicBenchmarkTaskSpec.Build.GRADLE ? "512" : "256";
         List<String> command = new ArrayList<>(List.of("docker", "run", "--pull=never", "--name", containerName,
-                "--network", "none", "--cpus", "2", "--memory", "4294967296", "--pids-limit", "256"));
+                "--network", "none", "--cpus", "2", "--memory", "4294967296", "--pids-limit", pids));
         if (solutionPatch != null) command.addAll(List.of("-v", solutionPatch.toAbsolutePath().normalize() + ":/solution.patch:ro"));
         command.addAll(List.of("-v", taskDir.resolve("test.patch").toAbsolutePath().normalize() + ":/test.patch:ro",
                 image, "bash", "--noprofile", "--norc", "-c", script));

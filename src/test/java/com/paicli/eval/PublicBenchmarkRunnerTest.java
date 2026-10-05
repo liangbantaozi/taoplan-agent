@@ -147,6 +147,24 @@ class PublicBenchmarkRunnerTest {
         assertFalse(script.startsWith("set -e"));
         assertEquals(3, script.split("/usr/share/maven/bin/mvn", -1).length - 1);
         assertTrue(script.endsWith("exit $rc"));
+        assertEquals("256", command.get(command.indexOf("--pids-limit") + 1));
+    }
+
+    @Test
+    void gradleVerifierGetsLargerThreadBudgetOnly() throws Exception {
+        var gradle = PublicBenchmarkTaskSpecTest.synthetic(PublicBenchmarkTaskSpec.catalog().get(4),
+                "p.SwitchTest > race", "p.SwitchTest > normal");
+        var command = PublicBenchmarkRunner.dockerCommand(taskDir(), taskDir().resolve("gold.patch"),
+                "gradle-image", "taoplan-public-verifier-test", gradle);
+        assertEquals("512", command.get(command.indexOf("--pids-limit") + 1));
+        assertTrue(command.contains("none"));
+        for (int i = 1; i < 4; i++) {
+            var other = PublicBenchmarkTaskSpecTest.synthetic(PublicBenchmarkTaskSpec.catalog().get(i),
+                    i == 2 ? "a(p.T)" : "p.T#a", i == 2 ? "b(p.T)" : "p.T#b");
+            var otherCommand = PublicBenchmarkRunner.dockerCommand(taskDir(), taskDir().resolve("gold.patch"),
+                    "other-image", "taoplan-public-verifier-test", other);
+            assertEquals("256", otherCommand.get(otherCommand.indexOf("--pids-limit") + 1));
+        }
     }
 
     @Test
