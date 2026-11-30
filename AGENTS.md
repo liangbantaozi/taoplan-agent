@@ -2,6 +2,18 @@
 
 仓库给 Agent / 新线程使用的首读入口。详细行为描述见 `docs/agents-reference.md`。
 
+## Codex 评测项目协作规则（用户确认于 2026-10-09）
+
+以下适用于 Codex 项目「TaoPlanAgent评测系统建立」，是当前协作约定；与旧的个人限制冲突时，以本节和用户后续明确指示为准。
+
+- 每个评测执行阶段都新建同一项目中侧边栏可见的独立阶段聊天（create_thread），按阶段顺序执行；内部 collaboration 子代理不能代替可见聊天。主聊天负责协调和独立复核，不重复执行阶段 live。用户已授权阶段聊天与执行时最新主聊天互传脱敏进度/结果/交接，提示中写明返回主聊天 ID 和既有授权；工具审批拒绝时如实说明，不绕过、不谎称已发送。
+- 主聊天和阶段聊天分别计数：可靠观察到各自第二次自动上下文压缩后，先整理进度、已用预算、授权边界、证据路径和下一步，再新建对应续接聊天继续；主聊天更替时传递新的主聊天 ID。当前工具不能可靠暴露压缩次数时，明确记为不可确认，不编造次数或窗口状态；上下文明显变长时提醒用户是否手动压缩/续接。用户已授权按此规则创建续接聊天，不必重复询问。
+- 在已授权任务范围内可以修改 D:/codextest/TaoPlanAgent 工作区文件，不再要求用户逐个指定文件；修改前先读旧实现并复用已有函数，不重构无关文件。
+- 修改前必须保留可恢复前态：在工作区内 D 盘备份将修改文件的实际字节，记录路径、哈希和当时验证状态，包含相关未提交/未跟踪内容；保留最近已验证可运行的版本/产物，不覆盖历史备份。HEAD/已有提交只覆盖已提交内容，不能冒充当前工作区备份；未验收的前态要注明未验收，不能称为正常运行版本。不会为备份自动提交、reset、切分支或覆盖用户改动。
+- 修改或新建工作区以外的文件（包括工作区外 D 盘评测产物），必须先告知具体路径、用途、范围并取得用户批准；已有明确授权范围内不重复询问。尤其 C 盘系统、应用、配置文件不可擅改。即使工具权限为 full access，也必须遵守该用户审批规则。临时、缓存、备份、构建和输出默认放 D 盘，不在 C 盘主动生成。
+- 可以联网查找资料；联网查找本身不授权上传源码/密钥/隐藏评测材料，也不自动授权新的付费 live、安装下载或外部副作用。具体 live 范围和停止预算沿用相应阶段授权，不自动重跑、扩任务或提高预算。
+- 删除文件前必须确认；未明确授权不得提交、推送。默认快速模式、节省套餐；普通问答简短回答，普通小问题不默认开内部子代理。代码审查优先说明风险、行为变化和缺少测试。
+
 ## 信息优先级
 
 1. 代码实际行为 > 2. `AGENTS.md` > 3. `PAI.md` > 4. `README.md` > 5. `ROADMAP.md` > 6. `CLAUDE.md`
@@ -10,6 +22,12 @@
 
 ## 项目快照
 
+- 2026-10-07 阶段十来源/冻结核对完成：仅核对五既有任务，本地哈希与离线控制身份可限定保留，不是五任务官方来源认证或计分冻结。Gson legacy缺独立baseline/三控制绑定；JavaParser新三控制与历史Agent/mock版本分开；Lombok历史解码helper哈希过期，RxJava许可副本/JavaParser说明有仅行尾差异，均保留。五行矩阵及机器清单见 `docs/evaluation-public-benchmark-subset.md` 阶段十与D盘 `stage1l-stage10-20261006/audit-manifest-final.json`。无评测/构建/Docker/live/删除/提交推送，provider119/token284616/费用unknown；阶段结束停止，后续live仍需具体授权。
+
+- 2026-10-06 阶段九三控制补验完成：用户明确“确认启动并补验”后，既有D盘Docker Desktop恢复，复用已inspect固定verifier `sha256:748a7752…`（--pull=never），新宿主JAR `1a704232…` 串行执行baseline/gold/独立gold等价candidate。三项均completed/control PASS，各25完整方法（baseline 24通过1预期失败，gold/candidate25通过），无重复/漏测/skip/未知身份；停止容器docker cp内存tar的XML字节哈希/mtime与新鲜marker及运行窗口独立核验通过。仅阶段九 `control-task-stage9/public-task-preparation.json` 绑定新指纹239770c8…与新结果，生产门禁接受；旧task/preparation/result原样保留。3新容器均Running=false保留，无Agent镜像或三模式mock重跑，无live/删除/提交推送；初次自动审批拒绝与两次独立核验脚本失败保留。控制纯执行260.099s；宿主free差约2.73GB超过暂估1GiB，但具体控制写入层小得多、主机差额归因未知，45GiB总上限未触发。此前阶段九“待补验/阻塞”是历史检查点；最新交接为 `stage9-control-handoff.md`，本阶段完成后停止。
+- 2026-10-06 阶段九控制续跑：主对话澄清原始JavaParser必要修复/三控制/恢复既有引擎授权持续有效，原“待授权”指阶段范围预算评估。普通及提权只读核验均确认引擎管道不存在、com.docker.service Stopped、未见后台进程；启动现有D盘Docker Desktop被自动审批拒绝（要求本次持久服务启动显式确认），未绕过。已离线构建新宿主JAR `1a704232…` 并校验冻结判分/旧门禁；在阶段九D盘新task副本保留固定输入哈希，独立gold等价candidate就绪，preparation仍未绑定。三控制启动0、新容器0、镜像未重建；旧task/preparation/result未改写。代码未改不重跑全套测试，阶段九离线修复完成但Docker补验因自动审批阻塞，交接后停止。细节见 `control-preparation-and-blocker.json` 与续跑交接。
+- 2026-10-06 阶段九：JavaParser 类选择器按固定 e0eb16b… 源码及已审查 test.patch 冻结 25 个完整方法身份（NodeTest 12+6 嵌套、NodePositionTest 7），缺失/重复/skip/未知身份均 fail-closed；方法选择器保留既有行为。独立公共回归 67 项=62通过+5默认Docker跳过、0失败错误；六份旧日志各25方法离线补验符合历史结果，但新spec指纹239770c8…拒绝旧JavaParser控制绑定，旧preparation/验收JSON未改写，新契约下Docker控制验收尚未执行。Lombok/RxJava/Druid旧指纹与控制门禁不变。只读复核入口在 `D:/codextest/taoplan-eval-work/stage1l-stage9-20261006/review_evidence_readonly.py`，默认仅stdout；8项检查通过、32份历史文件前后哈希一致。本阶段无Docker/live、未重建镜像/JAR、未提交推送/删除；历史容器当前状态未知。历史来源缺口保留，30案例未扩展；交接后停止。
+- 2026-10-06 阶段八当前状态：JavaParser、Lombok、RxJava、Druid 四新增任务均已有独立 offline baseline/gold/gold-equivalent 控制与 ReAct/Plan/Team mock；控制 PASS 表示符合控制预期，mock completed/candidate fail 为标记补丁流程验收，不是解题成功。下方带日期的“未准备/待授权”保留当时语境。统一入口 Agent 默认 Gson/JavaParser 300 s（兼容）、Lombok/RxJava 600 s、Druid 2400 s；manifest 可用正整数 `agentTimeoutSeconds` 覆盖。直接 Java 默认其他任务 600 s、Druid 2400 s，`--agent-timeout-seconds` 可覆盖。独立 PublicBenchmark 全部 8 类回归：56 通过、5 默认 Docker 跳过、0 失败/错误；另有 PowerShell 7 / 5.1 各 22 项无 Docker wrapper 检查通过（独立批次）。本阶段未重建历史镜像/JAR、新容器 0、真实调用新增 0；历史容器当前状态未重新确认。来源缺口与 JavaParser 类选择器可能将部分方法执行误判完整的缺口保留，后者留阶段九。本阶段不提交不推送、不启动下一阶段。证据根 `D:/codextest/taoplan-eval-work/stage1l-stage8-20261006`。
 - 项目名：`TaoPlanAgent`；终端 Banner / CLI 内展示短名可用 `TaoPlan`
 - 定位：面向代码开发任务的 Java Agent CLI。主线是借鉴 workflow orchestration 思想增强 Plan DAG、Role-Based Skills、Multi-Agent、MCP 权限治理和 Trace 复盘
 - Multi-Agent 已有角色级工具过滤 MVP：Planner / Reviewer 只拿到受限工具定义，ToolRegistry 执行层会再次按角色拦截越权调用；Worker 保留读写和命令能力但继续走 HITL / Policy / Audit。
@@ -68,6 +86,7 @@ mvn test -Dtest=XxxTest -DskipTests=false   # 针对性
 mvn test -DskipTests=false                  # 全量回归
 java -cp target/tao-plan-agent-1.0-SNAPSHOT.jar com.paicli.eval.PublicBenchmarkMain --task-dir <D盘任务目录> --work-dir <D盘工作目录> --mode gold  # 单任务无模型公共 verifier pilot
 /init                    # 生成精简项目级记忆 PAI.md；已有文件不覆盖，/init --force 可重写
+/review [--staged|--base <ref>|<base>...<head>|--patch <path>] [focus]  # 本地只读 PR/代码审查（PR_REVIEWER 仅本地只读工具）
 /export                  # 导出当前 ReAct 会话为 Markdown，包含完整 system prompt
 /trace                   # 导出最近一次运行的轻量 Run Trace Debug Report 到项目 tmp/
 ```
@@ -84,7 +103,7 @@ java -cp target/tao-plan-agent-1.0-SNAPSHOT.jar com.paicli.eval.PublicBenchmarkM
 
 Run Trace 当前是轻量调试报告，不是完整 Better Harness 或评测平台。它记录最近一次 ReAct / Plan / Team 运行的成功状态、工具调用、LLM token、计划指标、HITL/Policy 结果和错误摘要；工具 outcome 覆盖 allow / deny / error / cancelled / timeout / skip；`/trace` 会把 Markdown 报告写入项目内 `tmp/trace-report-*.md`。
 
-`com.paicli.eval` 是与 Run Trace 分离的确定性评测契约和 fixture grader。评测通过率只使用 `pass + fail` 作分母；`infra_error`、人工取消/未归类、未启动和不适用 trial 必须单列。当前冻结案例位于 `evaluation/cases`，fixture/grader 分别位于 `evaluation/fixtures/{tiny-java,mvp-java}` 和 `evaluation/graders/{tiny-java,mvp-java}`。
+`com.paicli.eval` 是与 Run Trace 分离的确定性评测契约和 fixture grader。评测通过率只使用 `pass + fail` 作分母；`infra_error`、人工取消/未归类、未启动和不适用 trial 必须单列。当前冻结编码案例位于 `evaluation/suites/coding/cases`，fixture/grader 分别位于 `evaluation/suites/coding/fixtures/{tiny-java,mvp-java}` 和 `evaluation/suites/coding/graders/{tiny-java,mvp-java}`；PR 审查离线套件位于 `evaluation/suites/pr-review/{manifest.json,cases,fixtures,graders}`（8 个案例、`review` 模式、独立编译型 `PrReviewSuiteGrader.java`），与编码套件相互独立，Gate A live 仍仅允许 `read-only-locate`。
 
 Windows 下统一通过 `run-taoplan.ps1` 启动。它优先使用有效的 `JAVA_HOME`，其次查找 PATH 中的 Java，并要求 Java 17+；当前本机 JDK 路径只作为兼容回退。脚本保持 UTF-8，默认设置 `PAICLI_RENDERER=inline` 并清除父 PowerShell 遗留的 `NO_COLOR`；需要纯文本时显式使用 `-Renderer plain -NoColor`。经典 Windows Console Host 无法显示 Emoji 时，inline renderer 自动把图标降级为 `[PLAN]` / `[THINK]` / `[OK]` 等文本标签；现代终端保留 Emoji，`-Dpaicli.render.emoji=true|false` 可覆盖探测结果。脚本传入 `-Duser.home=<project>/.home`，因此 `/model`、用户级 Skill、历史、MCP、审计、任务和快照状态都只写入 TaoPlanAgent 的 `.home/.paicli/`，不会改动原版 PaiCLI 使用的用户级 `~/.paicli/`。Side-Git 发现快照根位于项目内时会自动排除该目录，并忽略 `.home`、`.m2`、`tmp` 等运行/构建缓存；同一项目的快照写入跨进程串行。不要用裸 `java -jar` 做 TaoPlanAgent 日常验收。
 

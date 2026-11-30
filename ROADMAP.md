@@ -13,6 +13,8 @@ TaoPlanAgent currently provides ReAct, Plan-and-Execute with DAG validation, Mul
 The two numbering tracks are independent. “Delivered” below means the stated offline scope,
 not completed real-model capability/cost evaluation. Early 1A–1F labels retain the original
 implementation sequence; later hardening supersedes their limitations without rewriting evidence.
+Rows for JavaParser and stages 7a/7b retain their dated handoff context; their pending-task statements
+were superseded by 7c. All four added tasks now have offline controls and three-mode mock evidence.
 
 | Track / stage | Status and delivered scope | Dependency, acceptance and authorization gate |
 | --- | --- | --- |
@@ -39,11 +41,36 @@ implementation sequence; later hardening supersedes their limitations without re
 | Public 1L Druid-13704 (stage 7c) | Source/`processing` Maven offline dependencies (mulesoft `org.hyperic` only, approved), verifier 01e34ccb and Agent 40d79442 images; no code change | Baseline/gold/gold-equivalent (Java-only gold subset, approved) controls pass (3 single-case fresh XML each, bound); ReAct/Plan/Team mock completed with candidate fail (expected); Agent phase about 1,000–1,150 s (2,400 s timeout); 17 containers stopped and retained; provider calls unchanged |
 | Reporting R1 (2026-10-05) | Implemented v3 run identity, observed timing/metric coverage, failure classification and read-only version comparison | Compatible case/fixture/grader/runner/configuration/environment required; candidate code may differ. Historical incomplete reports are incompatible; cost remains unknown and live evidence remains pending |
 
+Stage 10 (2026-10-07) audits the five retained public task identities and provenance gaps.
+The [five-task matrix](docs/evaluation-public-benchmark-subset.md#stage-10-local-source-and-freeze-audit-2026-10-07)
+separates local offline freezing from source certification and scoring; Gson remains a legacy
+exception and JavaParser fresh controls do not refresh its historical Agent/mock cohort. No
+evaluation/build/Docker/live run was added. Later live repetition/solutions require specific
+provider, scale, egress and spending authorization.
+
 ### Next work and gates (remaining after offline 1L/R1)
+
+Stage 8 (2026-10-06) completed task-specific Agent timeout configuration and one final regression
+of all existing PublicBenchmark Java classes: 56 PASS, 5 default Docker skips, no failures/errors.
+Separate wrapper batches passed 22 checks each on PowerShell 7 and 5.1. No Docker/live run, image rebuild, commit or push was performed;
+historical controls remain evidence for their recorded images/JARs.
+
+Stage 9 (2026-10-06) closes JavaParser class coverage with 25 frozen method identities, including
+six nested methods. Independent regression: 62 PASS, 5 default Docker skips, no failures/errors.
+Six historical logs have exact coverage and retain their original outcomes under offline replay.
+JavaParser's changed spec fingerprint rejects its old control bindings; fresh Docker controls under
+the new contract remain pending. Other task bindings are unchanged. Read-only review defaults to
+stdout, with 8 entry checks and unchanged hashes for 32 historical files. No Docker/live run or
+image/JAR rebuild occurred. Stage 9 stops after handoff; the 30-case own matrix is unchanged.
+Control follow-up: after explicit user confirmation resolved an initial automatic startup-approval
+block, the existing engine ran three fresh controls with new host JAR `1a704232…` and the pinned
+verifier. All three pass their expectations with 25 exact fresh XML identities each. A separate
+task copy now passes the new fingerprint gate; old task/results remain intact. Three new containers
+are stopped and retained, no Agent images/trials or live runs added. Stage 9 is complete and stops.
 
 | Order | Pending work | Prerequisite and acceptance |
 | --- | --- | --- |
-| 1 | Remaining four public tasks: separately authorized preparation and runtime acceptance | 43-task review and candidate adapters are implemented. Complete licenses/dataset revisions, reviewed source scopes, local images/dependencies and provenance; freeze only after independent baseline/gold/candidate controls, then execute three-mode mock trials |
+| 1 | Use the refreshed JavaParser control copy for later separately requested work | Stage 9's three fresh controls pass under the new fingerprint; use `stage1l-stage9-20261006/control-task-stage9`, preserving the rejected historical binding. Existing Agent images/JARs remain their historical versions; no later stage starts automatically |
 | 2 | Task-specific provenance evidence or broader threat acceptance, when triggered | Apply 1K to new image pairs; incomplete provenance stays explicitly non-score/mock-only under operator trust, arbitrary unknown/contaminated images are deferred/rejected. Renamed/encoded material, unreachable objects, layers and races have bounded future checks for approved scope expansion, not an indefinite prerequisite to selection review |
 | 3 | Repeat real-model calibration on the frozen `2b-gate-a2-r3` case (repetitions>1), then separately authorized solutions | Explicit model/key/egress/spending approval; start read-only, validate redacted accounting and stop controls; local thresholds are not billing hard caps |
 | 4 | Comparable capability/cost evidence using the R1 report tooling | Run frozen task/model/configuration repeatedly with independent graders; verify prices and record costs before claiming live results. R1 implements comparison mechanics, not capability/cost measurements |

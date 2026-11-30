@@ -1,5 +1,7 @@
 # TaoPlanAgent
 
+Evaluation publication: [scope and reproducibility limits](docs/evaluation-publication.md), [current delivery status](docs/evaluation-delivery-status.md). Offline platform first release; public live loop remains `timeout_pending_acceptance`, `scoreEligible=false`, cost unknown.
+
 **English** | [简体中文](README.zh-CN.md)
 
 A Java coding agent CLI with Plan DAG execution, role-based Skills, multi-agent collaboration, MCP governance, and traceable safety controls.
@@ -80,15 +82,32 @@ remain unknown. See [report comparison](docs/evaluation-offline-quickstart.md#re
 these mock observations are not real-model capability or billing results.
 
 Public stage 1L adds five pinned candidate task identities, operator preparation/control gates,
-JUnit XML selector grading and explicit multi-task/mode mappings. The four new environments are
-not all prepared or runtime-accepted: only JavaParser has prepared source/dependencies, images and real
-controls (below); Lombok, Druid and RxJava remain unprepared. Offline checks pass (51 public Java
-tests; separate 17 Python tests; fresh own matrix 71 PASS/19 N/A). See the
+JUnit XML selector grading and explicit multi-task/mode mappings. As of 2026-10-06, all four new
+environments (JavaParser, Lombok, RxJava and Druid) have offline source/dependencies, local images,
+accepted baseline/gold/gold-equivalent controls and completed three-mode mock trials. Their marker
+candidates all fail as expected; control PASS and pipeline completion are not solution success.
+The initial 1L checkpoint had 51 public Java tests, a separate 17 Python tests and an own matrix
+of 71 PASS/19 N/A. See the
 [1L/R1 checkpoint](docs/evaluation-public-benchmark-subset.md#1l-and-r1-validation-checkpoint-2026-10-05).
+Stage 8's separate final public regression passes 56 tests with 5 default Docker skips; 22 wrapper
+configuration checks pass separately on PowerShell 7 and 5.1. Agent timeouts are now task-specific and explicitly overridable
+([configuration](docs/evaluation-offline-quickstart.md#explicit-public-task-mapping-1l)).
+Stage 9 freezes JavaParser's 25 method identities from pinned sources and the reviewed test patch;
+missing, duplicate, skipped or unknown class-run identities cannot pass. Its separate public regression
+passes 62 tests with 5 default Docker skips. Six retained logs cover all 25 identities and replay their
+historical outcomes. The new spec fingerprint rejects the old JavaParser control bindings; new Docker
+control acceptance is still pending, and the old preparation/results and images/JARs are preserved.
+Lombok/RxJava/Druid bindings remain valid. Provenance gaps remain. See the
+[stage 9 contract and read-only review](docs/evaluation-public-benchmark-subset.md#stage-9-frozen-class-test-identities-2026-10-06).
+Its control follow-up built a new offline host JAR (`1a704232…`). After an initial automatic approval
+block and explicit user confirmation, the existing engine was restored and three fresh controls
+passed: baseline 24 pass/1 expected failure, gold/candidate 25 pass each. Their exact XML identities
+and artifact freshness were independently verified; a separate task copy now passes the new control
+gate. Three new containers are stopped and retained. Original preparation/results remain unchanged.
 JavaParser real preparation exposed and fixed dependent-module rebuilding, fresh Surefire XML collection
 and nested-class matching (27 targeted tests pass). Its repaired baseline, gold and gold-equivalent
 candidate controls have since passed against one verifier ID. Offline ReAct/Plan/Team mock trials completed with candidate verdict fail (deterministic non-solution marker); no solution or capability result is claimed.
-This is offline evaluation-platform plumbing only: real-model/live runs and the other public tasks still
+This is offline evaluation-platform plumbing only: public real-model/live runs and further tasks still
 need separate authorization. See the [JavaParser checkpoint](docs/evaluation-public-benchmark-subset.md#javaparser-4538-preparation-checkpoint-2026-10-05-1302-cst).
 Lombok-3422 (stage 7a) now has offline Ant/Ivy dependencies, verifier/Agent images, and baseline/gold/gold-equivalent controls passing against one verifier ID, after a Windows-host Ant adapter quoting fix; three-mode mock candidates fail as expected (marker patch). See the [Lombok checkpoint](docs/evaluation-public-benchmark-subset.md#lombok-3422-preparation-controls-and-three-mode-mock-stage-7a-2026-10-05).
 RxJava-7597 (stage 7b) now has an offline Gradle 7.6.2 cache (plugin portal approved for preparation only), verifier/Agent images, and baseline/gold/gold-equivalent controls passing against one verifier ID, after giving Gradle verifiers 512 instead of 256 PIDs; the F2P selector behaved consistently in three baseline and three gold runs. Three-mode mock candidates fail as expected (marker patch). See the [RxJava checkpoint](docs/evaluation-public-benchmark-subset.md#rxjava-7597-preparation-controls-and-three-mode-mock-stage-7b-2026-10-05).
@@ -295,6 +314,7 @@ Independent tool calls in one model response can run concurrently. Plan and Team
 | --- | --- |
 | `/plan [task]` | Use Plan-and-Execute for the next or supplied task |
 | `/team [task]` | Use Multi-Agent Team mode |
+| `/review [--staged\|--base <ref>\|<base>...<head>\|--patch <path>] [focus]` | Run strict read-only local PR / diff code review (`PR_REVIEWER`) |
 | `/cancel` | Request cancellation of the active task |
 | `/hitl on\|off` | Enable or disable human approval |
 | `/mcp` | Show MCP server and tool status |
@@ -394,9 +414,16 @@ Phase 2b Gate A1 adds offline-only scaffolding for a future three-trial read-onl
 
 Gate A2 (read-only calibration, user-authorized on 2026-10-05, `glm` / `glm-4.5-air` on the general `/api/paas/v4` endpoint) changed the live tool set to three workspace-confined read-only tools (`read_file`, `list_dir`, `glob_files`), normalizes read paths to the workspace, bumps the case to `2b-gate-a2-r3` (per trial: 20 LLM calls, 60,000 tokens, 16 tool calls, 120 s), lets `glm` honor `--base-url`, and keeps Plan-mode streamed answers only inside evaluation (`PlanExecuteAgent.setReturnStreamedTaskOutputs`, off by default in the CLI). The final run passed 3/3 (one trial each for ReAct/Plan/Team). With n=1 this is not a capability or cost result. The stage used 119 real calls (9 were 401s) and 284,616 tokens; cost is whatever the provider bills. The prompt, tools and caps were adjusted after observed failures, so repeated runs on the frozen r3 case are required before drawing conclusions.
 
-Stage 1H adds explicitly enabled real-Docker acceptance (`paicli.public.docker.acceptance=true`). All five tests passed: real Agent/collector/verifier timeouts observe startup, enforce a 12-second limit on a 120-second controlled command, independently confirm stopped containers, and block later stages; a production-permission Agent probe detects synthetic positive controls while checking named hidden-material, host, socket, environment, and reachable-Git-history paths; and a fresh mock E2E distinguishes completed plumbing from verifier `fail` (3 executed, 1 passed, 2 failed). A separate offline regression batch passed 34 tests and skipped the five Docker tests by default. The image still exposes 1,889 reachable Git commits, and these probes are not exhaustive isolation. All 16 containers from the first and corrected acceptance attempts are stopped and retained, with evidence under `D:/codextest/taoplan-eval-work/stage1h-20261004-acceptance`; see [scope and reproduction details](docs/evaluation-public-benchmark-subset.md#real-docker-acceptance-1h).
+Stage 1H adds explicitly enabled real-Docker acceptance (`paicli.public.docker.acceptance=true`). All five tests passed: real Agent/collector/verifier timeouts observe startup, enforce a 12-second limit on a 120-second controlled command, independently confirm stopped containers, and block later stages; a production-permission Agent probe detects synthetic positive controls while checking named hidden-material, host, socket, environment, and reachable-Git-history paths; and a fresh mock E2E distinguishes completed plumbing from verifier `fail` (3 executed, 1 passed, 2 failed). A separate offline regression batch passed 34 tests and skipped the five Docker tests by default. The image still exposes 1,889 reachable Git commits, and these probes are not exhaustive isolation. All 16 containers from the first and corrected acceptance attempts are stopped and retained, with evidence under `<local-evidence-root>/stage1h-20261004-acceptance`; see [scope and reproduction details](docs/evaluation-public-benchmark-subset.md#real-docker-acceptance-1h).
 
 Planned work and known boundaries are tracked in [ROADMAP.md](ROADMAP.md). The comprehensive implementation history and advanced configuration examples remain available in the [Chinese README](README.zh-CN.md).
+
+Stage 10 (2026-10-07) audits the five retained public task identities and provenance gaps.
+The [five-task matrix](docs/evaluation-public-benchmark-subset.md#stage-10-local-source-and-freeze-audit-2026-10-07)
+separates local offline freezing from source certification and scoring; Gson remains a legacy
+exception and JavaParser fresh controls do not refresh its historical Agent/mock cohort. No
+evaluation/build/Docker/live run was added. Later live repetition/solutions require specific
+provider, scale, egress and spending authorization.
 
 ## Security and secrets
 
