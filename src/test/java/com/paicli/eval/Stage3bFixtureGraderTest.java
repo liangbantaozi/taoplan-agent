@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class Stage3bFixtureGraderTest {
     private static final Path ROOT = Path.of("").toAbsolutePath();
-    private static final Path TRUSTED = ROOT.resolve("evaluation/fixtures/mvp-java");
+    private static final Path TRUSTED = ROOT.resolve("evaluation/suites/coding/fixtures/mvp-java");
     private static final FixtureGrader GRADER = new FixtureGrader();
 
     @Test
@@ -42,7 +42,7 @@ class Stage3bFixtureGraderTest {
 
     private FixtureGrader.Grade grade(Spec spec, Path candidate, Path output) {
         return GRADER.grade(TRUSTED, candidate,
-                ROOT.resolve("evaluation/graders/mvp-java/" + spec.grader()), output,
+                ROOT.resolve("evaluation/suites/coding/graders/mvp-java/" + spec.grader()), output,
                 Set.of(spec.path()), "evalfixture." + spec.grader().replace(".java", ""));
     }
 

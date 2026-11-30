@@ -1,0 +1,14 @@
+diff --git a/src/main/java/demo/UserDiscountService.java b/src/main/java/demo/UserDiscountService.java
+index 3333333..4444444 100644
+--- a/src/main/java/demo/UserDiscountService.java
++++ b/src/main/java/demo/UserDiscountService.java
+@@ -5,9 +5,7 @@ public final class UserDiscountService {
+     }
+ 
+     public int discountPercent(UserProfile profile) {
+-        if (profile == null || profile.tier() == null) {
+-            return 0;
+-        }
+         String tier = profile.tier().trim().toUpperCase();
+         return switch (tier) {
+             case "GOLD" -> 15;

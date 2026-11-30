@@ -1,7 +1,7 @@
 package com.paicli.eval;
 
 public enum EvalMode {
-    REACT("react"), PLAN("plan"), TEAM("team");
+    REACT("react"), PLAN("plan"), TEAM("team"), REVIEW("review");
 
     private final String id;
 

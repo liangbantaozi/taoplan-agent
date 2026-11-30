@@ -1,0 +1,12 @@
+# Build only from a trusted whitelist-projected context. Never from a verifier/task image.
+# Operator supplies an already-present inspected Java17 runtime sha256 identity.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+USER 0
+WORKDIR /source
+COPY --chown=65532:65532 source/ /source/
+COPY --chown=65532:65532 tao-plan-agent.jar /opt/taoplan/tao-plan-agent.jar
+COPY --chown=65532:65532 logback-public-solve.xml /opt/taoplan/logback-public-solve.xml
+USER 65532:65532
+ENTRYPOINT []
+CMD ["java", "-version"]

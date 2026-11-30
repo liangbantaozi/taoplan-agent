@@ -13,7 +13,7 @@ import java.util.List;
 /** Non-interactive, mock-only public-benchmark Agent plumbing entry point. */
 public final class PublicBenchmarkAgentMain {
     private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-    private static final String FIXTURE = "evaluation/fixtures/public-agent-workspace";
+    private static final String FIXTURE = "evaluation/suites/public-staging/fixtures/public-agent-workspace";
     private static final String MOCK_MODEL = "deterministic-eval-mock-v2";
     static final String SMOKE_SOURCE = "gson/src/main/java/com/google/gson/GsonBuilder.java";
 
@@ -25,6 +25,10 @@ public final class PublicBenchmarkAgentMain {
     }
 
     static int run(String[] args, PrintStream out, PrintStream err) {
+        if (args != null && java.util.Arrays.asList(args).contains("--solve-input")) {
+            err.println("public_solve_host_bootstrap_required");
+            return 2;
+        }
         try {
             Arguments parsed = Arguments.parse(args);
             PublicBenchmarkAgentInput input = PublicBenchmarkAgentInput.read(parsed.input());
@@ -62,6 +66,13 @@ public final class PublicBenchmarkAgentMain {
             err.println("public-agent infrastructure error: " + EvalResult.redact(e.getMessage()));
             return 2;
         }
+    }
+
+    /** Injection is deliberately separate from CLI/provider discovery. B2 must supply trusted identities. */
+    static EvalTrialRunner.SolveResult runSolve(Path inputPath, Path repository, Path trialRoot,
+            String trustedIdentity, String trustedInputDigest, com.paicli.llm.LlmClient injected) throws Exception {
+        return new EvalTrialRunner().runPublicSolve(PublicBenchmarkAgentInput.readSolve(inputPath),
+                trustedIdentity, trustedInputDigest, repository, trialRoot, injected);
     }
 
     private static void validateDirectories(Arguments parsed) throws Exception {

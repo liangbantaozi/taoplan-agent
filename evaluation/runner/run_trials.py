@@ -16,6 +16,23 @@ from collections import Counter
 
 SECRET = re.compile(r"(?i)(api[_-]?key|token|secret|password)(\s*[:=]\s*)([^\s,;]+)")
 BEARER = re.compile(r"(?i)bearer\s+[a-z0-9._~+/-]+=*")
+LIVE_LOGBACK_CONFIG = '<configuration><root level="OFF"/></configuration>\n'
+
+
+def captured_streams(backend, stdout, stderr):
+    if backend == "live":
+        return "[live stdout capture disabled]", "[live stderr capture disabled]"
+    return redact(stdout[-4000:]), redact(stderr[-4000:])
+
+
+def reported_reason(backend, result, stderr):
+    if backend != "live":
+        return redact(result.get("reason", stderr[-1000:]))
+    safe = {"live_verifier_pass", "live_verifier_fail", "live_agent_error",
+            "live_infra_error", "live_budget_stop", "live_call_usage_incomplete",
+            "outer timeout terminated process tree", "missing, invalid or mismatched result"}
+    reason = result.get("reason")
+    return reason if reason in safe else "live result reason capture disabled"
 
 
 def redact(value: str) -> str:
@@ -43,8 +60,10 @@ def java_command(args, repo, case_path, trial_dir, mode,
                "-Dsun.stderr.encoding=UTF-8", f"-Duser.home={bootstrap_home}",
                f"-Djava.io.tmpdir={bootstrap_temp}", f"-Dpaicli.audit.dir={bootstrap_audit}"]
     if args.backend == "live":
-        # Agent INFO logs carry model reasoning text; live evidence must not retain raw responses.
-        command.append("-Dpaicli.log.level=ERROR")
+        # No appenders: even provider exceptions must not be persisted or trigger log cleanup.
+        config = bootstrap_home.parent / "logback-no-appender.xml"
+        config.write_text(LIVE_LOGBACK_CONFIG, encoding="utf-8")
+        command.append(f"-Dlogback.configurationFile={config}")
     command += ["-cp", args.classpath, "com.paicli.eval.EvalMain",
                 "--case", str(case_path), "--repo", str(repo),
                 "--trial-dir", str(trial_dir), "--mode", mode,
@@ -148,6 +167,9 @@ def build_identity(args, repo, cases):
                             "hostSha256": hashlib.sha256(platform.node().encode()).hexdigest(),
                             "python": platform.python_version(), "java": redact(java_version_identity(capture(["java", "-version"]))),
                             "childEnvironmentPolicy": "allowlist-v1", "timing": "monotonic-process-wall-v1"},
+            "liveEvidencePolicy": ({"version": "no-payload-v1",
+                                    "logbackConfigurationSha256": hashlib.sha256(LIVE_LOGBACK_CONFIG.encode()).hexdigest()}
+                                   if args.backend == "live" else None),
             "code": {"revision": capture(["git", "rev-parse", "HEAD"]),
                      "sourceSha256": fingerprint(repo / "src/main"),
                      "classpathSha256": [fingerprint((repo / item).resolve()) for item in args.classpath.split(os.pathsep)]}}
@@ -198,9 +220,12 @@ def summarize_rows(results: list[dict]) -> dict:
                 "llmCalls": metric([item.get("llmCalls") for item in started])["total"],
                 "tokens": metric([item.get("tokens") for item in started])["total"],
                 "cost": None, "costStatus": "unknown"}
+    modes_to_include = ["react", "plan", "team"]
+    if any(item.get("mode") == "review" for item in results):
+        modes_to_include.append("review")
     return {"overall": summarize(results),
             "byMode": {mode: summarize([item for item in results if item["mode"] == mode])
-                       for mode in ("react", "plan", "team")}}
+                       for mode in modes_to_include}}
 
 
 def batch_succeeded(results: list[dict]) -> bool:
@@ -219,7 +244,7 @@ def write_markdown(path: pathlib.Path, results: list[dict], summary: dict, backe
     lines = [f"# TaoPlan Evaluation ({backend})", "", description, "",
              "| Mode | Applicable | Started | Valid | Pass | Fail | Infra | Cancel/unclassified | Not started | N/A | Excluded | Exclusion | LLM calls | Tokens |",
              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
-    for mode in ("react", "plan", "team"):
+    for mode in summary["byMode"]:
         row = summary["byMode"][mode]
         exclusion = "n/a" if row["exclusionRate"] is None else f"{row['exclusionRate']:.1%}"
         lines.append(f"| {mode} | {row['applicable']} | {row['started']} | {row['valid']} | "
@@ -253,7 +278,7 @@ def main() -> int:
     parser.add_argument("--output-root", required=True, type=pathlib.Path)
     parser.add_argument("--classpath", required=True)
     parser.add_argument("--timeout-seconds", type=int, default=60)
-    parser.add_argument("--modes", nargs="+", choices=("react", "plan", "team"),
+    parser.add_argument("--modes", nargs="+", choices=("react", "plan", "team", "review"),
                         default=["react"])
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--backend", choices=("mock", "live"), default="mock")
@@ -337,9 +362,9 @@ def main() -> int:
                                     "mode": mode, "repeat": repeat, "processStatus": "not_started",
                                     "exitCode": None, "trialDir": str(trial_dir),
                                     "evalVerdict": "not_evaluated", "runStatus": "not_started",
-                                    "errorCategory": None, "reason": redact(str(error)),
+                                    "errorCategory": None, "reason": "live process launch failed" if args.backend == "live" else redact(str(error)),
                                     "llmCalls": 0, "tokens": 0, "stdout": "",
-                                    "stderr": redact(str(error))})
+                                    "stderr": "[live stderr capture disabled]" if args.backend == "live" else redact(str(error))})
                     continue
                 try:
                     stdout, stderr = process.communicate(timeout=args.timeout_seconds)
@@ -360,16 +385,17 @@ def main() -> int:
                 # Unknown usage stops subsequent calls rather than silently granting budget.
                 total_calls += trial_calls if trial_calls is not None else args.max_total_llm_calls
                 total_tokens += trial_tokens if trial_tokens is not None else args.max_total_tokens
+                safe_stdout, safe_stderr = captured_streams(args.backend, stdout, stderr)
                 results.append({"trialId": trial_id, "taskId": case_data["taskId"],
                                 "mode": mode, "repeat": repeat, "processStatus": status,
                                 "exitCode": process.returncode, "trialDir": str(trial_dir),
                                 "evalVerdict": trial_result.get("evalVerdict", "not_evaluated"),
                                 "runStatus": trial_result.get("runStatus", status),
                                 "errorCategory": trial_result.get("errorCategory"),
-                                "reason": redact(trial_result.get("reason", stderr[-1000:])),
+                                "reason": reported_reason(args.backend, trial_result, stderr),
                                 "llmCalls": trial_calls, "tokens": trial_tokens,
                                 "elapsedMillis": (time.monotonic() - trial_started) * 1000,
-                                "stdout": redact(stdout[-4000:]), "stderr": redact(stderr[-4000:])})
+                                "stdout": safe_stdout, "stderr": safe_stderr})
     timestamp = int(time.time())
     summary = output / f"process-summary-{timestamp}.json"
     counts = summarize_rows(results)

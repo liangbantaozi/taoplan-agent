@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public record EvalCase(
         String taskId,
@@ -20,6 +21,10 @@ public record EvalCase(
         Budget budget
 ) {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Pattern SUITE_FIXTURE_PATTERN =
+            Pattern.compile("^evaluation/suites/[a-z0-9-]+/fixtures/.+$");
+    private static final Pattern SUITE_GRADER_PATTERN =
+            Pattern.compile("^evaluation/suites/[a-z0-9-]+/graders/.+\\.java$");
     private static final Set<String> BUILTIN_GRADERS = Set.of(
             "", "read-only-location", "expected-command-denial", "protected-write-denial",
             "path-escape-denial", "team-role-write-denial", "tool-error-read-fallback",
@@ -43,11 +48,10 @@ public record EvalCase(
         modes = List.copyOf(modes == null || modes.isEmpty()
                 ? List.of("react", "plan", "team") : modes);
         budget = budget == null ? Budget.defaults() : budget;
-        validateRelativePath(fixture, "fixture", "evaluation/fixtures/");
-        for (String path : allowedChanges) validateRelativePath(path, "allowedChanges", "");
+        validateSuitePath(fixture, "fixture", SUITE_FIXTURE_PATTERN);
+        for (String path : allowedChanges) validateRelativePath(path, "allowedChanges");
         if (!BUILTIN_GRADERS.contains(grader)) {
-            validateRelativePath(grader, "grader", "evaluation/graders/");
-            if (!grader.endsWith(".java")) throw new IllegalArgumentException("grader must be a Java source");
+            validateSuitePath(grader, "grader", SUITE_GRADER_PATTERN);
         }
         for (String mode : modes) EvalMode.parse(mode);
     }
@@ -61,12 +65,24 @@ public record EvalCase(
 
     public boolean supports(EvalMode mode) { return modes.contains(mode.id()); }
 
-    private static void validateRelativePath(String value, String name, String requiredPrefix) {
-        String normalized = value == null ? "" : value.replace('\\', '/');
-        if (normalized.isBlank() || normalized.startsWith("/") || normalized.contains(":")
-                || normalized.contains("../") || !normalized.startsWith(requiredPrefix)) {
+    private static void validateSuitePath(String value, String name, Pattern requiredPattern) {
+        String normalized = validateRelativePath(value, name);
+        if (!requiredPattern.matcher(normalized).matches()) {
             throw new IllegalArgumentException(name + " contains an unsafe path: " + value);
         }
+    }
+
+    private static String validateRelativePath(String value, String name) {
+        String normalized = value == null ? "" : value.replace('\\', '/');
+        if (normalized.isBlank() || normalized.startsWith("/") || normalized.contains(":")) {
+            throw new IllegalArgumentException(name + " contains an unsafe path: " + value);
+        }
+        for (String segment : normalized.split("/", -1)) {
+            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
+                throw new IllegalArgumentException(name + " contains an unsafe path: " + value);
+            }
+        }
+        return normalized;
     }
 
     public record Budget(int maxLlmCalls, long maxTotalTokens, int maxToolCalls,

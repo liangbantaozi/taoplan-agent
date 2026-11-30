@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Host-trusted mock Agent -> patch collector -> offline verifier pipeline. */
 public final class PublicBenchmarkAgentPipelineRunner {
+    private static final long SOLVE_CALL_LIMIT_MILLIS = 120_000;
     private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
     private static final DateTimeFormatter RUN_ID = DateTimeFormatter
             .ofPattern("yyyyMMdd-HHmmss-SSS").withZone(ZoneOffset.UTC);
@@ -55,6 +56,150 @@ public final class PublicBenchmarkAgentPipelineRunner {
         this.verifier = verifier;
     }
 
+    record SolvePipelineResult(Path runDirectory, String flowStatus, String reason, boolean scoreEligible,
+                               PublicBenchmarkModelBroker.DockerSession agent, PublicBenchmarkModelBroker.Recovery usage,
+                               Path candidatePatch, List<String> changedPaths, EvalResult verifierResult) { }
+    /** Separate injected solving branch. No credentials, default process launcher or transport discovery. */
+    SolvePipelineResult runSolve(PublicBenchmarkMain.SolvePlan original, PublicBenchmarkModelBroker.Transport transport,
+                                 PublicBenchmarkModelBroker.ProcessLauncher launcher, PublicBenchmarkRunner.DockerControl control) throws Exception {
+        long started=System.nanoTime();
+        var plan=PublicBenchmarkMain.preflight(original.contractFile(),original.approvalFile(),original.imageAuditFile(),
+                original.inputFile(),original.jarFile(),original.task(),original.source(),original.work());
+        var contract=plan.contract(); Path run=Files.createDirectory(plan.work());
+        Path workspace=Files.createDirectory(run.resolve("agent-workspace"));
+        String session=UUID.randomUUID().toString().replace("-","");
+        PublicBenchmarkModelBroker.DockerSession agent=null;PublicBenchmarkModelBroker.Recovery usage=null;
+        Path patch=null;List<String> changed=List.of();EvalResult verified=null;
+        String status="error",reason="public_solve_infrastructure_stop";
+        try {
+            var agentIdentity=PublicBenchmarkRunner.resolveImage(contract.agentImageId(),control);
+            var verifierIdentity=PublicBenchmarkRunner.resolveImage(contract.verifierImageId(),control);
+            if(!contract.agentImageId().equals(agentIdentity.imageId()) || !contract.verifierImageId().equals(verifierIdentity.imageId()))
+                throw new IllegalArgumentException();
+            plan.spec().requireAgentControls(verifierIdentity.imageId());
+            var manifest=new LinkedHashMap<String,Object>();
+            manifest.put("schemaVersion","public-solve-execution-v1");manifest.put("purpose",plan.purpose());manifest.put("scoreEligible",false);
+            manifest.put("authorizationSha256",plan.authorizationHash());manifest.put("imageAuditSha256",plan.imageAuditHash());
+            manifest.put("specFingerprint",plan.spec().fingerprint());manifest.put("agentImageId",agentIdentity.imageId());
+            manifest.put("verifierImageId",verifierIdentity.imageId());manifest.put("agentJarSha256",contract.agentJarSha256());
+            manifest.put("executionIdentitySha256",plan.input().executionIdentitySha256());manifest.put("inputDigest",plan.input().digest());
+            manifest.put("sourceManifestSha256",plan.sourceManifestHash());manifest.put("wireProfile",PublicBenchmarkModelProtocol.VERSION);
+            manifest.put("budget",contract.budget());manifest.put("outerTimeoutMillis",contract.outerTimeoutMillis());
+            manifest.put("timeoutConfiguration",Map.of("agentElapsedLimitMillis",contract.budget().maxElapsedMillis(),
+                    "outerLimitMillis",contract.outerTimeoutMillis(),"callLimitMillis",SOLVE_CALL_LIMIT_MILLIS,
+                    "cleanupReserveMillis",PublicBenchmarkModelBroker.CLEANUP_RESERVE_MILLIS,
+                    "callDeadlineRule","min(callLimit,totalRemaining)","timingBasis","broker-serve-relative-monotonic"));
+            manifest.put("collectorTimeoutMillis",plan.collectorTimeoutMillis());manifest.put("verifierTimeoutMillis",plan.verifierTimeoutMillis());
+            manifest.put("diskWarningBytes",plan.diskWarningBytes());manifest.put("mounts",List.of("readonly-input","writable-agent-workspace"));
+            writeSolveJson(run.resolve("execution-manifest.json"),manifest);
+            long remaining=contract.outerTimeoutMillis()-TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
+            if(remaining<61000)throw new IllegalArgumentException();
+            var request=new PublicBenchmarkAgentRunner.SolveRequest(plan.inputFile(),workspace,agentIdentity.imageId(),Duration.ofMillis(remaining),
+                    PublicBenchmarkAgentRunner.ResourceLimits.defaults(),Map.of("LANG","C.UTF-8","LC_ALL","C.UTF-8","TZ","Etc/UTC"),
+                    session,plan.input().executionIdentitySha256(),plan.input().digest());
+            var prepared=PublicBenchmarkAgentRunner.prepareSolveCreate(request);
+            Path ledger=run.resolve("host-usage.jsonl");
+            try(var journal=new PublicBenchmarkModelBroker.FileJournal(ledger,contract.budget().maxLlmCalls())) {
+                agent=PublicBenchmarkModelBroker.runDocker(prepared,request,new PublicBenchmarkModelBroker.Limits(
+                        contract.budget().maxLlmCalls(),contract.budget().maxTotalTokens(),contract.budget().maxElapsedMillis(),SOLVE_CALL_LIMIT_MILLIS,5000),
+                        plan.tools(),transport,journal,launcher,control);
+            }
+            usage=PublicBenchmarkModelBroker.recover(ledger,session,plan.input().executionIdentitySha256(),contract.budget().maxLlmCalls());
+            writeSolveJson(run.resolve("host-usage-summary.json"),usage);
+            writeSolveJson(run.resolve("agent-status.json"),agent);
+            if(agent.broker()==null || !agent.broker().completed() || !agent.stopConfirmed() || agent.attachExitCode()!=0
+                    || agent.stderrRejected() || !agent.processQuiescent() || !usage.valid() || !usage.complete() || usage.unknownCalls()!=0)
+                throw new IllegalArgumentException();
+            var local=PublicBenchmarkMain.smallJson(workspace.resolve("trial/results/agent-result.json"));
+            if(!"public-solve-result-v1".equals(local.path("schemaVersion").asText())
+                    || !"completed".equals(local.path("runStatus").asText()) || local.path("scoreEligible").asBoolean(true)
+                    || !"not_evaluated".equals(local.path("evalVerdict").asText()) || !local.has("realProviderCalls")
+                    || !local.get("realProviderCalls").isNull())throw new IllegalArgumentException();
+            status="completed";reason="public_solve_collection_stop";
+            Path full=Files.createDirectory(run.resolve("collector-full-baseline"));
+            String collector=PublicBenchmarkRunner.containerName("solve-collector");
+            boolean exported=false;
+            try {
+                var export=control.execute(PublicBenchmarkCandidateCollector.baselineExportCommand(full,verifierIdentity.imageId(),collector,plan.spec()),
+                        Duration.ofMillis(plan.collectorTimeoutMillis()));
+                exported=export.exitCode()==0;
+            } finally { PublicBenchmarkRunner.requireContainerStopped(collector,false,control); }
+            if(!exported)throw new IllegalArgumentException();
+            String fullHash=fullTreeHash(full,collectionLimits);
+            if(!fullHash.equals(PublicBenchmarkMain.smallJson(plan.imageAuditFile()).path("fullBaselineTreeSha256").textValue()))
+                throw new IllegalArgumentException();
+            Path scope=Files.createDirectory(run.resolve("collector-scoped-baseline"));
+            projectSources(full,scope,plan.input());
+            var comparison=PublicBenchmarkCandidateCollector.collect(scope,workspace,collectionLimits,System::nanoTime,plan.spec());
+            for(String path:comparison.changedPaths())if(!plan.input().writableFiles().contains(path))throw new IllegalArgumentException();
+            patch=run.resolve("candidate.patch");atomicCreate(patch,comparison.patch());PublicBenchmarkRunner.validateCandidatePatch(patch,plan.spec());
+            changed=comparison.changedPaths();
+            writeSolveJson(run.resolve("collector-evidence.json"),Map.of("schemaVersion","public-solve-collector-v1",
+                    "fullBaselineTreeSha256",fullHash,"scopedBaselineTreeSha256",comparison.baselineTreeSha256(),
+                    "sourceManifestSha256",plan.sourceManifestHash(),"changedPaths",changed,"patchSha256",sha256(comparison.patch()),
+                    "collectionUsage",comparison.usage(),"scoreEligible",false,"candidateGitMetadataConsulted",false));
+            reason="public_solve_verifier_stop";
+            verified=verifier.runResolved(plan.task(),run.resolve("verifier-work"),verifierIdentity.imageId(),verifierIdentity,
+                    Duration.ofMillis(plan.verifierTimeoutMillis()),plan.diskWarningBytes(),PublicBenchmarkRunner.Mode.MOCK_CANDIDATE,patch);
+            reason="public_solve_independently_verified";
+        } catch(Exception ignored) { /* No arbitrary provider/process/source text in persisted errors. */ }
+        var result=new SolvePipelineResult(run,status,reason,false,agent,usage,patch,changed,verified);
+        var summary=new LinkedHashMap<String,Object>();summary.put("schemaVersion","public-solve-pipeline-v1");summary.put("purpose",plan.purpose());
+        summary.put("flowStatus",status);summary.put("reason",reason);summary.put("scoreEligible",false);
+        summary.put("candidateVerdict",verified==null?"not_evaluated":verified.evalVerdict().json());
+        summary.put("infrastructureAcceptance",verified!=null && verified.runStatus()==EvalResult.RunStatus.COMPLETED);
+        summary.put("providerCalls",usage==null || !usage.valid() || !usage.complete() ? null : "offline-fake".equals(plan.purpose())?0:usage.knownCalls());
+        summary.put("knownModelCalls",usage==null?null:usage.knownCalls());summary.put("unknownCalls",usage==null?null:usage.unknownCalls());
+        summary.put("knownInputTokens",usage==null?null:usage.knownInputTokens());summary.put("knownOutputTokens",usage==null?null:usage.knownOutputTokens());
+        summary.put("cost",null);summary.put("changedPaths",changed);summary.put("elapsedMillis",TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
+        writeSolveJson(run.resolve("pipeline-summary.json"),summary);return result;
+    }
+    private static void writeSolveJson(Path target,Object value) throws Exception {
+        Files.write(target,JSON.writeValueAsBytes(value),java.nio.file.StandardOpenOption.CREATE_NEW);
+    }
+    static void projectSources(Path full,Path target,PublicBenchmarkAgentInput.SolveInput input) throws Exception {
+        input.verifySources(full);
+        for(var file:input.sourceManifest()) {
+            byte[] bytes=PublicBenchmarkAgentInput.boundedBytes(PublicBenchmarkAgentInput.solveResolve(full,file.path(),false),PublicBenchmarkAgentInput.MAX_SOURCE_BYTES);
+            if(!PublicBenchmarkMain.hash(bytes).equals(file.sha256()) || bytes.length!=file.bytes())throw new IllegalArgumentException("public_solve_projection_rejected");
+            Path output=target.resolve(file.path());Files.createDirectories(output.getParent());
+            Files.write(output,bytes,java.nio.file.StandardOpenOption.CREATE_NEW);
+        }
+        input.verifySources(target);
+    }
+    /** Bounded, no-link host baseline fingerprint. Its budget is distinct from the scoped collector budget. */
+    static String fullTreeHash(Path root,PublicBenchmarkCandidateCollector.Limits limits) throws Exception {
+        long started=System.nanoTime();var files=new java.util.TreeMap<String,Path>();long[] used=new long[3];
+        Files.walkFileTree(root,new java.nio.file.SimpleFileVisitor<Path>() {
+            void check() {
+                if(System.nanoTime()-started>limits.maxElapsedMillis()*1000000L)throw new IllegalArgumentException("public_solve_baseline_budget");
+            }
+            public java.nio.file.FileVisitResult preVisitDirectory(Path path,java.nio.file.attribute.BasicFileAttributes a) {
+                check();if(++used[0]>limits.maxEntries() || a.isSymbolicLink() || !path.toAbsolutePath().normalize().equals(real(path)))
+                    throw new IllegalArgumentException("public_solve_baseline_rejected");
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+            private Path real(Path path) {try{return path.toRealPath();}catch(Exception e){throw new IllegalArgumentException("public_solve_baseline_rejected");}}
+            public java.nio.file.FileVisitResult visitFile(Path path,java.nio.file.attribute.BasicFileAttributes a) {
+                check();if(++used[0]>limits.maxEntries() || ++used[1]>limits.maxFiles() || !a.isRegularFile()
+                        || a.isSymbolicLink() || a.size()<0 || a.size()>limits.maxBytes()-used[2])throw new IllegalArgumentException("public_solve_baseline_rejected");
+                used[2]+=a.size();String name=portable(root.relativize(path));
+                if(name.contains("\n") || name.contains("\r") || name.contains("\t") || name.startsWith(".git/"))throw new IllegalArgumentException("public_solve_baseline_rejected");
+                files.put(name,path);return java.nio.file.FileVisitResult.CONTINUE;
+            }
+        });
+        long readTotal=0;var digest=MessageDigest.getInstance("SHA-256");
+        for(var e:files.entrySet()) {
+            digest.update(e.getKey().getBytes(StandardCharsets.UTF_8));digest.update((byte)0);
+            try(var stream=Files.newInputStream(e.getValue(),LinkOption.NOFOLLOW_LINKS)) {
+                byte[] bytes=new byte[8192];int n;long count=0;
+                while((n=stream.read(bytes))!=-1) {count+=n;readTotal+=n;if(readTotal>limits.maxBytes() || count>limits.maxBytes() || System.nanoTime()-started>limits.maxElapsedMillis()*1000000L)
+                        throw new IllegalArgumentException("public_solve_baseline_budget");digest.update(bytes,0,n);}
+            }
+            digest.update((byte)0);
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
     public PipelineResult run(Path taskDir, Path workDir, String agentImage,
                               String verifierImage, EvalMode agentMode,
                               Duration agentTimeout, Duration verifierTimeout,

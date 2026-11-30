@@ -27,7 +27,7 @@ def validate(report):
         errors.append("invalid budgets")
     repetitions = identity["repetitions"]
     modes = identity["modes"]
-    if type(repetitions) is not int or repetitions <= 0 or not isinstance(modes, list) or len(set(modes)) != len(modes) or any(m not in ("react", "plan", "team") for m in modes):
+    if type(repetitions) is not int or repetitions <= 0 or not isinstance(modes, list) or len(set(modes)) != len(modes) or any(m not in ("react", "plan", "team", "review") for m in modes):
         return errors + ["invalid matrix configuration"]
     cases = identity["cases"]
     if not isinstance(cases, list) or any(not isinstance(c, dict) or any(not c.get(k) for k in ("taskId", "datasetVersion", "caseSha256", "fixtureSha256", "grader", "graderSha256", "graderHarnessSha256", "budget", "modes")) for c in cases):

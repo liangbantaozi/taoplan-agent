@@ -7,7 +7,10 @@ param(
     [string]$PublicTaskManifest,
     [ValidateSet('react','plan','team')][string[]]$PublicModes = @('react'),
     [ValidateSet('offline')][string]$Backend = 'offline',
-    [string]$JavaHome = 'D:\Java\jdk-17.0.20.1+1'
+    [string]$JavaHome = $env:JAVA_HOME,
+    [string]$OutputBase,
+    [string]$MavenCache,
+    [string]$PublicTaskDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,10 +18,11 @@ if (-not ($OwnCases -or $PublicMock -or $DockerAcceptance)) {
     throw 'Select -OwnCases, -PublicMock and/or -DockerAcceptance explicitly.'
 }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$base = 'D:\codextest\taoplan-eval-work'
+if ([string]::IsNullOrWhiteSpace($OutputBase)) { $OutputBase = Join-Path $repo 'tmp/evaluation' }
+$base = [IO.Path]::GetFullPath($OutputBase)
 $root = Join-Path $base ('stage1i-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-$m2 = Join-Path $base 'm2'
-$task = Join-Path $base 'pilot\google__gson-2479-archive-fallback'
+$m2 = $MavenCache
+$task = $PublicTaskDirectory
 $agentImage = 'taoplan-eval/sweb-gson-2479:agent-java17-stage1g-20261004'
 $verifierImage = 'taoplan-eval/sweb-gson-2479:pilot-offline'
 
@@ -143,22 +147,44 @@ function Add-PipelineRow([string]$Stage, $File, [string]$ProcessStatus, $ExitCod
     $rows.Add($row)
 }
 
+function Get-PublicAgentTimeout($Item) {
+    if ($null -ne $Item.PSObject.Properties['agentTimeoutSeconds']) {
+        $value = $Item.agentTimeoutSeconds
+        if (($value -isnot [int] -and $value -isnot [long]) -or $value -le 0) {
+            throw 'agentTimeoutSeconds must be a positive JSON integer.'
+        }
+        return $value
+    }
+    switch ($Item.instanceId) {
+        'google__gson-2479' { return 300 }
+        'javaparser__javaparser-4538' { return 300 }
+        'projectlombok__lombok-3422' { return 600 }
+        'reactivex__rxjava-7597' { return 600 }
+        'apache__druid-13704' { return 2400 }
+        default { throw 'Unknown public task timeout.' }
+    }
+}
+
 # Optional operator-owned mapping; it authorizes neither image acquisition nor preparation.
 $publicTasks = @([pscustomobject]@{ instanceId = 'google__gson-2479'; taskDir = $task; agentImage = $agentImage; verifierImage = $verifierImage })
 if ($PublicTaskManifest) {
     if (-not $PublicMock) { throw '-PublicTaskManifest requires -PublicMock.' }
     Assert-DPath $PublicTaskManifest
-    $publicTasks = @(Get-Content -LiteralPath $PublicTaskManifest -Raw -Encoding UTF8 | ConvertFrom-Json)
+    # Windows PowerShell 5.1 emits a JSON array as one pipeline object; unwrap after assignment.
+    $publicMapping = Get-Content -LiteralPath $PublicTaskManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    $publicTasks = @($publicMapping)
     $allowedIds = @('google__gson-2479','javaparser__javaparser-4538','projectlombok__lombok-3422','apache__druid-13704','reactivex__rxjava-7597')
     if ($publicTasks.Count -lt 1 -or $publicTasks.Count -gt 5) { throw 'Select 1..5 public tasks explicitly.' }
     $seen = @{}
     foreach ($item in $publicTasks) {
         if ($item.instanceId -notin $allowedIds -or $seen.ContainsKey($item.instanceId)) { throw 'Unknown or duplicate public task.' }
         $seen[$item.instanceId] = $true
-        if (@($item.PSObject.Properties.Name).Count -ne 4 -or
-            @($item.PSObject.Properties.Name | Where-Object { $_ -notin @('instanceId','taskDir','agentImage','verifierImage') }).Count) {
-            throw 'Public mapping requires exactly instanceId/taskDir/agentImage/verifierImage.'
+        $fields = @($item.PSObject.Properties.Name)
+        if (@(@('instanceId','taskDir','agentImage','verifierImage') | Where-Object { $_ -notin $fields }).Count -or
+            @($fields | Where-Object { $_ -notin @('instanceId','taskDir','agentImage','verifierImage','agentTimeoutSeconds') }).Count) {
+            throw 'Public mapping requires instanceId/taskDir/agentImage/verifierImage and optional agentTimeoutSeconds.'
         }
+        [void](Get-PublicAgentTimeout $item)
         Assert-DPath $item.taskDir
         if ([string]::IsNullOrWhiteSpace($item.agentImage) -or [string]::IsNullOrWhiteSpace($item.verifierImage)) { throw 'Explicit local images required.' }
         $yaml = Get-Content -LiteralPath (Join-Path $item.taskDir 'task.yaml')
@@ -167,7 +193,15 @@ if ($PublicTaskManifest) {
 }
 if (@($PublicModes | Select-Object -Unique).Count -ne $PublicModes.Count -or $PublicModes.Count -eq 0) { throw 'Modes must be unique and nonempty.' }
 
-foreach ($path in @($repo, $root, $m2, $task, $JavaHome)) { Assert-DPath $path }
+# Validate configuration before creating any output or invoking a child process.
+if ([string]::IsNullOrWhiteSpace($JavaHome)) { throw 'Specify -JavaHome or an existing D-drive JAVA_HOME.' }
+if ([string]::IsNullOrWhiteSpace($m2)) { throw 'Specify -MavenCache with an existing offline D-drive cache.' }
+if (($DockerAcceptance -or ($PublicMock -and -not $PublicTaskManifest)) -and
+    [string]::IsNullOrWhiteSpace($task)) { throw 'Specify -PublicTaskDirectory for the Gson task, or -PublicTaskManifest for PublicMock.' }
+foreach ($path in @($repo, $root, $m2, $JavaHome)) { Assert-DPath $path }
+if ($task) { Assert-DPath $task }
+if (-not (Test-Path -LiteralPath $m2 -PathType Container)) { throw 'Configured Maven cache is missing; offline only.' }
+if (-not (Test-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe') -PathType Leaf)) { throw 'Configured Java installation is missing; nothing is installed automatically.' }
 New-Item -ItemType Directory -Path $root, "$root/temp", "$root/home", "$root/audit", "$root/python-cache" | Out-Null
 $rows = [Collections.Generic.List[object]]::new()
 $stages = [ordered]@{ own = [bool]$OwnCases; public = [bool]$PublicMock; docker = [bool]$DockerAcceptance }
@@ -216,7 +250,7 @@ try {
                     $python = (Get-Command python.exe -ErrorAction Stop).Source
                     # Exactly the existing frozen CI list, not a glob that can absorb live/new cases.
                     $workflow = Get-Content -LiteralPath "$repo/.github/workflows/evaluation-deterministic.yml" -Raw -Encoding UTF8
-                    $cases = @([regex]::Matches($workflow, 'evaluation/cases/[a-z0-9-]+\.json') | ForEach-Object Value | Select-Object -Unique)
+                    $cases = @([regex]::Matches($workflow, 'evaluation/suites/coding/cases/[a-z0-9-]+\.json') | ForEach-Object Value | Select-Object -Unique)
                     if ($cases.Count -ne 30 -or $cases -match '-live\.json$') { throw 'Frozen 30-case CI manifest changed; review this wrapper before execution.' }
                     $args = @('-B', "$repo/evaluation/runner/run_trials.py", '--repo', $repo, '--output-root', "$root/own", '--classpath', $jar,
                         '--backend', 'mock', '--timeout-seconds', '180', '--modes', 'react', 'plan', 'team', '--repetitions', '1', '--') + $cases
@@ -248,7 +282,7 @@ try {
                                     $trial.exitCode = Invoke-Logged $java @('-cp', $jar, 'com.paicli.eval.PublicBenchmarkMain',
                                         '--task-dir', $item.taskDir, '--work-dir', $trialRoot, '--mode', 'agent-pipeline-mock',
                                         '--agent-mode', $mode, '--agent-image', $item.agentImage, '--image', $item.verifierImage,
-                                        '--agent-timeout-seconds', '300', '--timeout-seconds', '300') "$trialRoot/process.log"
+                                        '--agent-timeout-seconds', [string](Get-PublicAgentTimeout $item), '--timeout-seconds', '300') "$trialRoot/process.log"
                                     $files = @(Get-ChildItem "$trialRoot/agent-pipeline-results/*/pipeline-summary.json" -ErrorAction SilentlyContinue)
                                     if ($files.Count -ne 1) { throw 'Missing or ambiguous public pipeline summary.' }
                                     $data = Get-Content -LiteralPath $files[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json

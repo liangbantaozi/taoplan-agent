@@ -17,14 +17,49 @@ import org.slf4j.LoggerFactory;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class PublicBenchmarkAgentMainTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     @TempDir Path temp;
 
+    @Test void solveCliIsFailClosedAndInjectedEntryIsSeparate() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        assertEquals(2, PublicBenchmarkAgentMain.run(new String[]{"--solve-input", "PRIVATE_PATH_SENTINEL"},
+                new PrintStream(bytes), new PrintStream(bytes)));
+        assertEquals("public_solve_host_bootstrap_required", bytes.toString(StandardCharsets.UTF_8).trim());
+        Path source = temp.resolve("source"); var input = PublicBenchmarkSolveToolPolicyTest.input(source);
+        Path file = temp.resolve("solve.json"); Files.writeString(file, input.toJson());
+        var fake = new EvalTrialRunnerTest.SolveFake(i -> EvalTrialRunnerTest.solveReply("done", null, null, 1, 1));
+        var result = PublicBenchmarkAgentMain.runSolve(file, source, temp.resolve("trial"),
+                PublicBenchmarkSolveToolPolicyTest.ID, input.digest(), fake);
+        assertEquals("completed", result.runStatus()); assertEquals("not_evaluated", result.evalVerdict());
+        assertEquals(1, fake.calls);
+    }
+
     @AfterEach
     void releaseWindowsLogFile() {
         ((LoggerContext) LoggerFactory.getILoggerFactory()).stop();
+    }
+
+    @Test
+    void hostPipelineTimeoutDefaultsAndExplicitOverride() throws Exception {
+        for (PublicBenchmarkTaskSpec.Identity identity : PublicBenchmarkTaskSpec.catalog()) {
+            Path task = Files.createDirectories(temp.resolve(identity.id()));
+            Files.writeString(task.resolve("task.yaml"), "instance_id: " + identity.id() + "\n");
+            String[] args = {"--task-dir", task.toString(), "--work-dir", temp.resolve("output").toString(),
+                    "--image", "local-verifier", "--agent-image", "local-agent", "--mode", "agent-pipeline-mock"};
+            assertEquals(identity.id().equals("apache__druid-13704") ? 2400 : 600,
+                    PublicBenchmarkMain.Arguments.parse(args).agentTimeoutSeconds());
+            String[] override = java.util.Arrays.copyOf(args, args.length + 2);
+            override[args.length] = "--agent-timeout-seconds";
+            override[args.length + 1] = "777";
+            assertEquals(777, PublicBenchmarkMain.Arguments.parse(override).agentTimeoutSeconds());
+            for (String invalid : new String[]{"0", "-1", "1.5", "abc", "9223372036854775808"}) {
+                override[args.length + 1] = invalid;
+                assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkMain.Arguments.parse(override));
+            }
+        }
     }
 
     @Test

@@ -92,6 +92,20 @@ class ComparisonTest(unittest.TestCase):
             self.assertEqual(1, summary[key])
         self.assertIsNone(summary["tokens"])
 
+    def test_review_mode_report_validation_and_comparison(self):
+        a = report()
+        a["identity"]["modes"] = ["review"]
+        a["identity"]["cases"][0]["modes"] = ["review"]
+        a["trials"][0]["mode"] = "review"
+        a["trials"][0]["runStatus"] = "completed"
+        a["trials"][0]["errorCategory"] = None
+        b = copy.deepcopy(a)
+        b["identity"]["code"]["revision"] = "new"
+        res = compare.compare(a, b)
+        self.assertEqual("ok", res["status"])
+        self.assertIn("review", res["byMode"])
+        self.assertEqual(1.0, res["byMode"]["review"]["candidate"]["successRate"])
+
 
 if __name__ == "__main__":
     unittest.main()

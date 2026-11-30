@@ -1,0 +1,27 @@
+diff --git a/src/main/java/demo/TokenCache.java b/src/main/java/demo/TokenCache.java
+index 5555555..6666666 100644
+--- a/src/main/java/demo/TokenCache.java
++++ b/src/main/java/demo/TokenCache.java
+@@ -1,13 +1,19 @@
+ package demo;
+ 
++import java.util.HashMap;
+ import java.util.Map;
+-import java.util.concurrent.ConcurrentHashMap;
+ import java.util.function.Supplier;
+ 
+ public final class TokenCache {
+-    private final Map<String, String> cache = new ConcurrentHashMap<>();
++    private final Map<String, String> cache = new HashMap<>();
+ 
+     public String getOrCreate(String key, Supplier<String> loader) {
+-        return cache.computeIfAbsent(key, ignored -> loader.get());
++        String existing = cache.get(key);
++        if (existing != null) {
++            return existing;
++        }
++        String created = loader.get();
++        cache.put(key, created);
++        return created;
+     }
+ }

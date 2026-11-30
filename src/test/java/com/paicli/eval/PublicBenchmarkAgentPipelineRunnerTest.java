@@ -377,4 +377,236 @@ class PublicBenchmarkAgentPipelineRunnerTest {
     }
 
     private record Fixture(Path baseline, Path workspaceMount, Path repository, Path agentOutput) {}
-}
+    @Test void injectedSolvePipelineUsesHostLedgerScopedPatchAndIndependentVerdict()throws Exception {
+        var f=PublicBenchmarkMainTest.fixture(temp.resolve("solve-pipeline"));var plan=f.plan();
+        var created=new java.util.concurrent.atomic.AtomicReference<List<String>>();var verifierCalls=new java.util.concurrent.atomic.AtomicInteger();
+        var verifier=new PublicBenchmarkRunner((command,timeout,name)->{
+            verifierCalls.incrementAndGet();assertTrue(command.contains(PublicBenchmarkMainTest.VERIFIER));
+            String first="<testsuite><testcase classname='com.github.javaparser.ast.NodeTest' name='findNodeByRange'><failure/></testcase></testsuite>";
+            String second="<testsuite><testcase classname='com.github.javaparser.ast.NodePositionTest' name='packageProtectedClassShouldHavePositionSet'/></testsuite>";
+            String log="TAOPLAN_JUNIT "+java.util.Base64.getEncoder().encodeToString(first.getBytes(StandardCharsets.UTF_8))+"\nTAOPLAN_JUNIT "
+                    +java.util.Base64.getEncoder().encodeToString(second.getBytes(StandardCharsets.UTF_8))+"\n";
+            return new PublicBenchmarkRunner.CommandResult(1,false,log);
+        },(command,timeout)->{throw new AssertionError("verifier uses already pinned identity");});
+        PublicBenchmarkRunner.DockerControl control=(command,timeout)->{
+            if(command.size()>2 && command.get(1).equals("image"))return new PublicBenchmarkRunner.DockerControlResult(0,command.get(command.size()-1));
+            if(command.get(1).equals("create")){created.set(command);return new PublicBenchmarkRunner.DockerControlResult(0,"owned");}
+            if(command.contains("--format={{json .}}")) {
+                var request=PublicBenchmarkModelBrokerTest.solveRequest(f,plan.work().resolve("agent-workspace"));
+                return new PublicBenchmarkRunner.DockerControlResult(0,PublicBenchmarkModelBrokerTest.inspection(request));
+            }
+            if(command.get(1).equals("run")) {
+                String mount=command.get(command.indexOf("--mount")+1);String path=mount.substring("type=bind,src=".length(),mount.indexOf(",dst="));
+                Path baseline=Path.of(path);Files.createDirectories(baseline.resolve(PublicBenchmarkMainTest.SOURCE).getParent());
+                Files.copy(f.source().resolve(PublicBenchmarkMainTest.SOURCE),baseline.resolve(PublicBenchmarkMainTest.SOURCE));
+            }
+            return new PublicBenchmarkRunner.DockerControlResult(0,"false");
+        };
+        var transport=new PublicBenchmarkModelBrokerTest.Fake(request->new PublicBenchmarkModelBroker.Reply(
+                new com.paicli.llm.LlmClient.ChatResponse("assistant","PRIVATE_RAW_MODEL_CANARY",null,7,3),new PublicBenchmarkModelProtocol.Usage(7L,3L,null)));
+        var runner=new PublicBenchmarkAgentPipelineRunner((command,timeout,name)->{throw new AssertionError("old mock agent executor must not be used");},
+                verifier,control,PublicBenchmarkCandidateCollector.Limits.defaults());
+        var result=runner.runSolve(plan,transport,journalCommand->{
+            var command=created.get();String session=command.get(command.indexOf("--session")+1);
+            Path workspace=plan.work().resolve("agent-workspace");
+            return new PublicBenchmarkModelBrokerTest.FakeAttach((in,out)->{
+                try(var connection=new PublicBenchmarkModelProtocol.Connection(in,out,()->{try{in.close();out.close();}catch(Exception ignored){}});
+                    var proxy=new PublicBenchmarkProxyLlm(connection,session,PublicBenchmarkMainTest.ID,5000)) {
+                    proxy.chat(List.of(com.paicli.llm.LlmClient.Message.user(f.input().problemStatement())),f.tools());
+                    Path candidate=workspace.resolve("trial/workspace/"+PublicBenchmarkMainTest.SOURCE);Files.createDirectories(candidate.getParent());
+                    Files.writeString(candidate,"class Example { int answer=2; }\n");
+                    Path local=workspace.resolve("trial/results/agent-result.json");Files.createDirectories(local.getParent());
+                    var localJson=JSON.createObjectNode().put("schemaVersion","public-solve-result-v1").put("runStatus","completed")
+                            .put("scoreEligible",false).put("evalVerdict","not_evaluated").putNull("realProviderCalls");
+                    Files.write(local,JSON.writeValueAsBytes(localJson));proxy.finish();
+                }
+            },"PRIVATE_STDERR_CANARY".getBytes(StandardCharsets.UTF_8));
+        },control);
+        assertEquals("completed",result.flowStatus());assertEquals("public_solve_independently_verified",result.reason());
+        assertFalse(result.scoreEligible());assertEquals(1,verifierCalls.get());assertEquals(1,result.usage().knownCalls());
+        assertEquals(7,result.usage().knownInputTokens());assertEquals(0,result.usage().unknownCalls());
+        assertEquals(List.of(PublicBenchmarkMainTest.SOURCE),result.changedPaths());assertTrue(Files.exists(result.candidatePatch()));
+        assertEquals(EvalResult.EvalVerdict.FAIL,result.verifierResult().evalVerdict());
+        var summary=JSON.readTree(result.runDirectory().resolve("pipeline-summary.json").toFile());assertEquals(0,summary.path("providerCalls").intValue());
+        assertEquals("fail",summary.path("candidateVerdict").asText());assertTrue(summary.path("infrastructureAcceptance").asBoolean());
+        for(String name:List.of("host-usage.jsonl","host-usage-summary.json","agent-status.json","pipeline-summary.json","execution-manifest.json"))
+            assertFalse(Files.readString(result.runDirectory().resolve(name)).contains("CANARY"));
+        assertFalse(Files.exists(result.runDirectory().resolve("agent-container.log")));
+    }
+    @Test void solvePipelinePassesTwoMinuteCallCapToBroker()throws Exception {
+        var f=PublicBenchmarkMainTest.fixture(temp.resolve("call-cap"));
+        var captured=new java.util.concurrent.atomic.AtomicReference<PublicBenchmarkModelBroker.Limits>();
+        var runner=new PublicBenchmarkAgentPipelineRunner();
+        try(var ignored=org.mockito.Mockito.mockStatic(PublicBenchmarkModelBroker.class,invocation->{
+            assertEquals("runDocker",invocation.getMethod().getName());
+            captured.set(invocation.getArgument(2));
+            throw new java.io.IOException("synthetic broker stop");
+        })){
+            var result=runner.runSolve(f.plan(),new PublicBenchmarkModelBrokerTest.Fake(request->{
+                throw new AssertionError("no model dispatch");
+            }),command->{throw new AssertionError("no attach");},
+                (command,timeout)->new PublicBenchmarkRunner.DockerControlResult(0,command.get(command.size()-1)));
+            assertEquals("error",result.flowStatus());
+            org.junit.jupiter.api.Assertions.assertNotNull(captured.get());
+            assertEquals(120_000,captured.get().callMillis());
+            assertEquals(f.contract().budget().maxElapsedMillis(),captured.get().elapsedMillis());
+            var manifest=JSON.readTree(result.runDirectory().resolve("execution-manifest.json").toFile());
+            var config=manifest.path("timeoutConfiguration");
+            assertEquals(captured.get().callMillis(),config.path("callLimitMillis").longValue());
+            assertEquals(captured.get().elapsedMillis(),config.path("agentElapsedLimitMillis").longValue());
+            assertEquals(f.contract().outerTimeoutMillis(),config.path("outerLimitMillis").longValue());
+            assertEquals(60_000,config.path("cleanupReserveMillis").longValue());
+            assertEquals("min(callLimit,totalRemaining)",config.path("callDeadlineRule").asText());
+            assertEquals("broker-serve-relative-monotonic",config.path("timingBasis").asText());
+            org.junit.jupiter.api.Assertions.assertNull(result.candidatePatch());org.junit.jupiter.api.Assertions.assertNull(result.verifierResult());
+        }
+    }
+    @Test void unknownHostUsageBlocksCollectorAndVerifierAndRemainsNull()throws Exception {
+        var f=PublicBenchmarkMainTest.fixture(temp.resolve("unknown-usage"));var plan=f.plan();
+        var created=new java.util.concurrent.atomic.AtomicReference<List<String>>();
+        var collections=new java.util.concurrent.atomic.AtomicInteger();var verifications=new java.util.concurrent.atomic.AtomicInteger();
+        PublicBenchmarkRunner.DockerControl control=(command,timeout)->{
+            if(command.size()>2 && command.get(1).equals("image"))return new PublicBenchmarkRunner.DockerControlResult(0,command.get(command.size()-1));
+            if(command.get(1).equals("create")){created.set(command);return new PublicBenchmarkRunner.DockerControlResult(0,"owned");}
+            if(command.contains("--format={{json .}}"))return new PublicBenchmarkRunner.DockerControlResult(0,
+                    PublicBenchmarkModelBrokerTest.inspection(PublicBenchmarkModelBrokerTest.solveRequest(f,plan.work().resolve("agent-workspace"))));
+            if(command.get(1).equals("run"))collections.incrementAndGet();
+            return new PublicBenchmarkRunner.DockerControlResult(0,"false");
+        };
+        var verifier=new PublicBenchmarkRunner((command,timeout,name)->{
+            verifications.incrementAndGet();throw new AssertionError("unknown usage must block verifier");
+        },control);
+        var transport=new PublicBenchmarkModelBrokerTest.Fake(request->new PublicBenchmarkModelBroker.Reply(
+                new com.paicli.llm.LlmClient.ChatResponse("assistant","PRIVATE_UNKNOWN_CANARY",null,0,0),
+                new PublicBenchmarkModelProtocol.Usage(null,null,null))) {
+            @Override public PublicBenchmarkModelBroker.HttpTrace newDiagnostic(){return new PublicBenchmarkModelBroker.HttpTrace();}
+            @Override public PublicBenchmarkModelBroker.Reply call(PublicBenchmarkModelProtocol.Request request,PublicBenchmarkModelBroker.HttpTrace trace)throws Exception {
+                trace.event(PublicBenchmarkModelBroker.HttpEvent.READ_BODY_ENTER);
+                try{return call(request);}finally{trace.finished();}
+            }
+        };
+        var runner=new PublicBenchmarkAgentPipelineRunner((command,timeout,name)->{
+            throw new AssertionError("old mock executor must not run");
+        },verifier,control,PublicBenchmarkCandidateCollector.Limits.defaults());
+        var result=runner.runSolve(plan,transport,command->{
+            var argv=created.get();String session=argv.get(argv.indexOf("--session")+1);
+            return new PublicBenchmarkModelBrokerTest.FakeAttach((in,out)->{
+                try(var connection=new PublicBenchmarkModelProtocol.Connection(in,out,()->{try{in.close();out.close();}catch(Exception ignored){}});
+                    var proxy=new PublicBenchmarkProxyLlm(connection,session,PublicBenchmarkMainTest.ID,5000)) {
+                    try {proxy.chat(List.of(com.paicli.llm.LlmClient.Message.user("authorized problem")),f.tools());}
+                    catch(Exception expected) { }
+                }
+            },new byte[0]);
+        },control);
+        assertEquals("error",result.flowStatus());assertEquals(0,collections.get());assertEquals(0,verifications.get());
+        assertTrue(result.agent().stopConfirmed());assertTrue(result.agent().processQuiescent());
+        assertEquals(Boolean.TRUE,result.agent().finalBrokerQuiescent());
+        assertEquals(1,result.agent().broker().callDiagnostics().size());
+        assertEquals(PublicBenchmarkModelProtocol.Reason.USAGE,result.agent().broker().callDiagnostics().get(0).stopReason());
+        var persistedAgent=JSON.readTree(result.runDirectory().resolve("agent-status.json").toFile());
+        assertTrue(persistedAgent.path("finalBrokerQuiescent").asBoolean());
+        assertEquals(1,persistedAgent.path("broker").path("callDiagnostics").size());
+        assertEquals(1,persistedAgent.path("finalHttpDiagnostics").size());
+        var terminalHttp=persistedAgent.path("broker").path("callDiagnostics").get(0).path("terminalHttpSnapshot");
+        var finalHttp=persistedAgent.path("finalHttpDiagnostics").get(0);
+        assertEquals(1,finalHttp.path("callId").asLong());assertTrue(finalHttp.path("snapshot").path("transportFinished").asBoolean());
+        assertTrue(terminalHttp.path("transportFinished").asBoolean());assertEquals("READ_BODY_ENTER",terminalHttp.path("events").get(0).path("event").asText());
+        assertFalse(persistedAgent.toString().contains("CANARY"));
+        assertEquals(1,result.usage().unknownCalls());assertFalse(result.usage().complete());
+        org.junit.jupiter.api.Assertions.assertNull(result.candidatePatch());org.junit.jupiter.api.Assertions.assertNull(result.verifierResult());
+        var summary=JSON.readTree(result.runDirectory().resolve("pipeline-summary.json").toFile());
+        assertTrue(summary.path("providerCalls").isNull());assertFalse(summary.path("infrastructureAcceptance").asBoolean());
+        assertEquals("not_evaluated",summary.path("candidateVerdict").asText());
+        assertFalse(Files.readString(result.runDirectory().resolve("host-usage.jsonl")).contains("CANARY"));
+    }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    @org.junit.jupiter.api.Timeout(15)
+    void compositeWaitPersistsFrozenAndFinalAndBlocksScoring(boolean bodyWait)throws Exception {
+        var f=PublicBenchmarkMainTest.fixture(temp.resolve("composite-"+bodyWait));
+        var collections=new java.util.concurrent.atomic.AtomicInteger();var verifications=new java.util.concurrent.atomic.AtomicInteger();
+        PublicBenchmarkRunner.DockerControl control=(command,timeout)->{
+            if(command.get(1).equals("run"))collections.incrementAndGet();
+            return new PublicBenchmarkRunner.DockerControlResult(0,command.get(command.size()-1));
+        };
+        var verifier=new PublicBenchmarkRunner((command,timeout,name)->{
+            verifications.incrementAndGet();throw new AssertionError("unknown blocks verifier");
+        },control);
+        var runner=new PublicBenchmarkAgentPipelineRunner((command,timeout,name)->{throw new AssertionError("no old executor");},
+            verifier,control,PublicBenchmarkCandidateCollector.Limits.defaults());
+        try(var fake=new PublicBenchmarkModelBrokerTest.CompositeWait(bodyWait);
+            // Only the Docker lifecycle seam is replaced; protocol, broker, adapter and journal are real.
+            var mocked=org.mockito.Mockito.mockStatic(PublicBenchmarkModelBroker.class,org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            var frozen=new java.util.concurrent.atomic.AtomicReference<String>();
+            mocked.when(()->PublicBenchmarkModelBroker.runDocker(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyList(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any())).thenAnswer(invocation->{
+                PublicBenchmarkAgentRunner.SolveRequest request=invocation.getArgument(1);
+                PublicBenchmarkModelBroker.Journal journal=invocation.getArgument(5);
+                try(var attach=new AutoCloseableAttach(new PublicBenchmarkModelBrokerTest.FakeAttach((in,out)->{
+                    try(var connection=new PublicBenchmarkModelProtocol.Connection(in,out,()->{});
+                        var proxy=new PublicBenchmarkProxyLlm(connection,request.session(),request.identity(),5000)) {
+                        var messages=List.of(com.paicli.llm.LlmClient.Message.user("synthetic authorized problem"));
+                        proxy.chat(messages,f.tools());fake.secondDispatch();
+                        assertThrows(PublicBenchmarkModelProtocol.BridgeException.class,()->proxy.chat(messages,f.tools()));
+                    }
+                },new byte[0]))) {
+                    var process=attach.process;
+                    try(var connection=new PublicBenchmarkModelProtocol.Connection(process.getInputStream(),process.getOutputStream(),()->{});
+                        var broker=new PublicBenchmarkModelBroker(connection,request.session(),request.identity(),
+                            new PublicBenchmarkModelBroker.Limits(5,10000,240000,120000,1000),f.tools(),fake,journal,fake.now::get)) {
+                        var terminal=broker.serve();fake.assertFrozen(terminal);frozen.set(PublicBenchmarkModelProtocol.JSON.writeValueAsString(terminal));
+                        fake.finishWait();PublicBenchmarkModelProtocolTest.awaitStopped(broker::quiescent);
+                        fake.assertFinal(broker.finalHttpDiagnostics());assertEquals(frozen.get(),PublicBenchmarkModelProtocol.JSON.writeValueAsString(terminal));
+                        assertTrue(process.waitFor(1,java.util.concurrent.TimeUnit.SECONDS));assertEquals(0,process.exitValue());
+                        process.agent.join(1000);assertFalse(process.agent.isAlive());
+                        return new PublicBenchmarkModelBroker.DockerSession(terminal,true,0,0,false,true,broker.quiescent(),broker.finalHttpDiagnostics());
+                    }
+                }
+            });
+            var result=runner.runSolve(f.plan(),fake,command->{throw new AssertionError("static lifecycle seam owns synthetic attach");},control);
+            assertEquals("error",result.flowStatus());assertEquals(0,collections.get());assertEquals(0,verifications.get());assertFalse(result.scoreEligible());
+            assertEquals(1,result.usage().knownCalls());assertEquals(1,result.usage().unknownCalls());assertFalse(result.usage().complete());
+            assertEquals(3196,result.usage().knownInputTokens()+result.usage().knownOutputTokens());
+            var status=JSON.readTree(result.runDirectory().resolve("agent-status.json").toFile());
+            assertEquals(JSON.readTree(frozen.get()),status.path("broker"));
+            var terminal=status.path("broker").path("callDiagnostics");var finals=status.path("finalHttpDiagnostics");
+            assertEquals(2,terminal.size());assertEquals(2,finals.size());
+            for(int i=0;i<2;i++){assertEquals(i+1,terminal.get(i).path("callId").asLong());assertEquals(i+1,finals.get(i).path("callId").asLong());}
+            assertFalse(terminal.get(1).path("terminalHttpSnapshot").path("transportFinished").asBoolean());
+            assertTrue(finals.get(1).path("snapshot").path("transportFinished").asBoolean());
+            assertFalse(finals.get(0).path("snapshot").path("brokerCancelRequested").asBoolean());
+            var summary=JSON.readTree(result.runDirectory().resolve("pipeline-summary.json").toFile());
+            assertTrue(summary.path("providerCalls").isNull());assertTrue(summary.path("cost").isNull());assertFalse(summary.path("scoreEligible").asBoolean());
+            assertEquals("not_evaluated",summary.path("candidateVerdict").asText());
+            org.junit.jupiter.api.Assertions.assertNull(result.candidatePatch());org.junit.jupiter.api.Assertions.assertNull(result.verifierResult());
+            var ledger=Files.readAllLines(result.runDirectory().resolve("host-usage.jsonl"));
+            assertEquals(43,ledger.stream().map(line->{try{return JSON.readTree(line);}catch(Exception e){throw new AssertionError(e);}})
+                .filter(node->node.path("state").asText().equals("COMPLETED_KNOWN")).findFirst().orElseThrow().path("cachedInputTokens").asLong());
+            var unknown=JSON.readTree(ledger.get(ledger.size()-1));assertEquals("TERMINAL_UNKNOWN",unknown.path("state").asText());
+            assertTrue(unknown.path("inputTokens").isNull());assertTrue(unknown.path("outputTokens").isNull());assertTrue(unknown.path("cachedInputTokens").isNull());
+            for(String file:List.of("agent-status.json","host-usage.jsonl","pipeline-summary.json"))
+                assertFalse(Files.readString(result.runDirectory().resolve(file)).contains("CANARY"));
+        }
+    }
+    private static final class AutoCloseableAttach implements AutoCloseable {
+        final PublicBenchmarkModelBrokerTest.FakeAttach process;
+        AutoCloseableAttach(PublicBenchmarkModelBrokerTest.FakeAttach process){this.process=process;}
+        public void close()throws InterruptedException{process.destroy();process.agent.join(1000);assertFalse(process.agent.isAlive());}
+    }
+    @Test void solvePreflightRevocationBlocksLauncherCollectorAndVerifier()throws Exception {
+        var f=PublicBenchmarkMainTest.fixture(temp.resolve("revoked"));var plan=f.plan();
+        var a=(com.fasterxml.jackson.databind.node.ObjectNode)PublicBenchmarkMain.smallJson(f.approvalFile());a.put("approved",false);f.approval(a);
+        var runner=new PublicBenchmarkAgentPipelineRunner();var called=new java.util.concurrent.atomic.AtomicInteger();
+        assertThrows(IllegalArgumentException.class,()->runner.runSolve(plan,new PublicBenchmarkModelBrokerTest.Fake(request->{called.incrementAndGet();return PublicBenchmarkModelBrokerTest.reply(1,1);}),
+                command->{throw new AssertionError("no attach");},(command,timeout)->{throw new AssertionError("no Docker controls");}));
+        assertEquals(0,called.get());assertFalse(Files.exists(f.work()));
+    }
+    @Test void scopeProjectionOmitsHiddenMaterialAndFullHashHonorsBudgets()throws Exception {
+        var f=PublicBenchmarkMainTest.fixture(temp.resolve("projection"));
+        Files.writeString(f.source().resolve("HIDDEN_TEST_MARKER.txt"),"PRIVATE_HIDDEN_CANARY");
+        Path scope=Files.createDirectory(temp.resolve("scope"));PublicBenchmarkAgentPipelineRunner.projectSources(f.source(),scope,f.input());
+        assertFalse(Files.exists(scope.resolve("HIDDEN_TEST_MARKER.txt")));assertEquals(PublicBenchmarkMainTest.ORIGINAL,Files.readString(scope.resolve(PublicBenchmarkMainTest.SOURCE)));
+        assertThrows(IllegalArgumentException.class,()->PublicBenchmarkAgentPipelineRunner.fullTreeHash(f.source(),
+                new PublicBenchmarkCandidateCollector.Limits(1,1,1,1000)));
+    }}
