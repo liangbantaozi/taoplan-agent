@@ -89,6 +89,18 @@ class PromptAssemblerTest {
     }
 
     @Test
+    void assemblesPrReviewModePromptWithReadOnlyContract() {
+        PromptAssembler assembler = PromptAssembler.createDefault();
+
+        String prReviewPrompt = assembler.assemble(PromptMode.PR_REVIEW, PromptContext.empty());
+
+        assertTrue(prReviewPrompt.contains("## Language"));
+        assertTrue(prReviewPrompt.contains("PR_REVIEWER"));
+        assertTrue(prReviewPrompt.contains("REQUEST_CHANGES"));
+        assertTrue(prReviewPrompt.contains("\"findings\""));
+    }
+
+    @Test
     void baseOverrideMustKeepLanguageSection() throws Exception {
         Path projectPrompts = tempDir.resolve("project");
         Files.createDirectories(projectPrompts);

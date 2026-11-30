@@ -436,6 +436,59 @@ class ToolRegistryTest {
     }
 
     @Test
+    void prReviewerOnlyAllowsLocalReadOnlyToolsAndBlocksWriteCommandWebAndBrowser(@TempDir Path tempDir) throws Exception {
+        withAuditDir(tempDir, () -> {
+            ToolRegistry registry = new ToolRegistry();
+            registry.setProjectPath(tempDir.toString());
+            Files.writeString(tempDir.resolve("Sample.java"), "class Sample {}\n");
+
+            McpToolDescriptor localRead = sampleDescriptor("filesystem", "read_file");
+            McpToolDescriptor webMcp = sampleDescriptor("step_search", "web_search");
+            McpToolDescriptor writeMcp = sampleDescriptor("filesystem", "write_file");
+            registry.registerMcpTool(localRead, args -> "mcp-read-ok");
+            registry.registerMcpTool(webMcp, args -> "mcp-web-ok");
+            registry.registerMcpTool(writeMcp, args -> "mcp-write-ok");
+
+            ToolAccessContext prReviewer = ToolAccessContext.role("PR_REVIEWER");
+            List<String> exposed = registry.getToolDefinitions(prReviewer).stream()
+                    .map(com.paicli.llm.LlmClient.Tool::name)
+                    .toList();
+
+            assertTrue(exposed.contains("read_file"));
+            assertTrue(exposed.contains("list_dir"));
+            assertTrue(exposed.contains("glob_files"));
+            assertTrue(exposed.contains("grep_code"));
+            assertTrue(exposed.contains("search_code"));
+            assertTrue(exposed.contains("load_skill"));
+            assertTrue(exposed.contains("mcp__filesystem__read_file"));
+
+            assertFalse(exposed.contains("write_file"));
+            assertFalse(exposed.contains("create_project"));
+            assertFalse(exposed.contains("revert_turn"));
+            assertFalse(exposed.contains("save_memory"));
+            assertFalse(exposed.contains("execute_command"));
+            assertFalse(exposed.contains("web_search"));
+            assertFalse(exposed.contains("web_fetch"));
+            assertFalse(exposed.contains("browser_status"));
+            assertFalse(exposed.contains("browser_connect"));
+            assertFalse(exposed.contains("mcp__step_search__web_search"));
+            assertFalse(exposed.contains("mcp__filesystem__write_file"));
+
+            assertTrue(registry.executeToolOutput("read_file", "{\"path\":\"Sample.java\"}", prReviewer)
+                    .text().contains("class Sample"));
+            assertTrue(registry.executeToolOutput("write_file", "{\"path\":\"x.txt\",\"content\":\"1\"}", prReviewer)
+                    .text().contains("角色权限拒绝"));
+            assertTrue(registry.executeToolOutput("execute_command", "{\"command\":\"mvn test\"}", prReviewer)
+                    .text().contains("角色权限拒绝"));
+            assertTrue(registry.executeToolOutput("web_search", "{\"query\":\"java\"}", prReviewer)
+                    .text().contains("角色权限拒绝"));
+            assertTrue(registry.executeToolOutput("mcp__step_search__web_search", "{}", prReviewer)
+                    .text().contains("角色权限拒绝"));
+            assertFalse(Files.exists(tempDir.resolve("x.txt")));
+        });
+    }
+
+    @Test
     void saveMemoryToolUsesInjectedMemorySaver() {
         ToolRegistry registry = new ToolRegistry();
         List<String> saved = new ArrayList<>();

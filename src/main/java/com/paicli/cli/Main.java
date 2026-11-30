@@ -35,6 +35,8 @@ import com.paicli.policy.AuditLog;
 import com.paicli.rag.CodeRetriever;
 import com.paicli.rag.CodeRelation;
 import com.paicli.rag.SearchResultFormatter;
+import com.paicli.review.PrReviewRunner;
+import com.paicli.review.ReviewOptions;
 import com.paicli.runtime.CancellationContext;
 import com.paicli.runtime.CancellationToken;
 import com.paicli.runtime.api.RuntimeApiServer;
@@ -334,8 +336,7 @@ public class Main {
             } else {
                 printStartupScreen(ui, startupScreenInfo);
             }
-            boolean nextTaskUsePlanMode = false;
-            boolean nextTaskUseTeamMode = false;
+            TaskModeRouter.Selection modeSelection = new TaskModeRouter.Selection();
 
             // === TUI / CLI 分支判断 ===
             // 旧 PAICLI_TUI=true 路径仍走 Lanterna 全屏 TUI（Day 5 后由 LanternaRenderer 接管）。
@@ -370,7 +371,7 @@ public class Main {
                 PromptInput promptInput;
                 try {
                     promptInput = readPromptInput(terminal, lineReader, renderer,
-                            nextTaskUsePlanMode || nextTaskUseTeamMode, spaciousPrompt);
+                            modeSelection.hasPending(), spaciousPrompt);
                 } catch (UserInterruptException e) {
                     continue;  // Ctrl+C 跳过
                 } catch (EndOfFileException e) {
@@ -381,13 +382,9 @@ public class Main {
                 }
 
                 if (promptInput.canceled()) {
-                    if (nextTaskUsePlanMode) {
-                        nextTaskUsePlanMode = false;
-                        ui.println("↩️ 已取消待执行的 Plan-and-Execute，回到默认 ReAct。\n");
-                    }
-                    if (nextTaskUseTeamMode) {
-                        nextTaskUseTeamMode = false;
-                        ui.println("↩️ 已取消待执行的 Multi-Agent，回到默认 ReAct。\n");
+                    if (modeSelection.hasPending()) {
+                        modeSelection.clear();
+                        ui.println("↩️ 已取消待执行的模式，恢复默认路由。\n");
                     }
                     continue;
                 }
@@ -548,19 +545,47 @@ public class Main {
                     }
                     case SWITCH_PLAN -> {
                         if (command.payload() == null || command.payload().isEmpty()) {
-                            nextTaskUsePlanMode = true;
-                            ui.println("📋 下一条任务将使用 Plan-and-Execute 模式，输入任务前按 ESC 可取消，执行完成后自动回到默认 ReAct。\n");
+                            modeSelection.select(TaskModeRouter.Mode.PLAN);
+                            ui.println("📋 下一条任务将使用 Plan-and-Execute 模式，输入任务前按 ESC 可取消，执行完成后恢复默认路由。\n");
                             continue;
                         }
                         input = command.payload();
                     }
                     case SWITCH_TEAM -> {
                         if (command.payload() == null || command.payload().isEmpty()) {
-                            nextTaskUseTeamMode = true;
-                            ui.println("👥 下一条任务将使用 Multi-Agent 协作模式（规划者 + 执行者 + 检查者），输入任务前按 ESC 可取消，执行完成后自动回到默认 ReAct。\n");
+                            modeSelection.select(TaskModeRouter.Mode.TEAM);
+                            ui.println("👥 下一条任务将使用 Multi-Agent 协作模式（规划者 + 执行者 + 检查者），输入任务前按 ESC 可取消，执行完成后恢复默认路由。\n");
                             continue;
                         }
                         input = command.payload();
+                    }
+                    case REVIEW -> {
+                        Path projectRoot = Path.of(reactAgent.getToolRegistry().getProjectPath());
+                        ReviewOptions reviewOptions;
+                        try {
+                            reviewOptions = ReviewOptions.parse(command.payload(), projectRoot);
+                        } catch (IllegalArgumentException e) {
+                            ui.println("❌ 审查参数错误: " + e.getMessage() + "\n");
+                            continue;
+                        }
+                        LlmClient activeClient = llmClient;
+                        renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "review"));
+                        String response = runWithCancelSupport(terminal, ui, () -> {
+                            PrReviewRunner runner = new PrReviewRunner(
+                                    activeClient,
+                                    reactAgent.getToolRegistry(),
+                                    skillRegistry,
+                                    ui);
+                            runner.setExternalContextSupplier(mcpServerManager::resourceIndexForPrompt);
+                            runner.setSkillContextBuffer(skillContextBuffer);
+                            return runner.run(reviewOptions).formattedMarkdown();
+                        });
+                        renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
+                        if (response != null && !response.isBlank()) {
+                            ui.println(response);
+                            ui.println();
+                        }
+                        continue;
                     }
                     case SWITCH_MODEL -> {
                         String selection = command.payload();
@@ -801,6 +826,9 @@ public class Main {
 
                 // 运行 Agent
                 String submittedInput = input;
+                TaskModeRouter.Decision routing = routeTask(submittedInput, command.type(),
+                        modeSelection,
+                        Boolean.parseBoolean(System.getProperty(TaskModeRouter.AUTO_PROPERTY, "false")));
                 input = mentionExpander.expand(input);
                 input = localPathMentionExpander.expand(input);
                 if (!(renderer instanceof InlineRenderer)) {
@@ -813,7 +841,7 @@ public class Main {
                 final String taskInput = input;
                 Callable<String> runTask;
                 String snapshotMode;
-                if (nextTaskUsePlanMode || command.type() == CliCommandParser.CommandType.SWITCH_PLAN) {
+                if (routing.mode() == TaskModeRouter.Mode.PLAN) {
                     snapshotMode = "plan";
                     LlmClient activeClient = llmClient;
                     runTask = () -> {
@@ -823,7 +851,7 @@ public class Main {
                         planAgent.setSkillContextBuffer(skillContextBuffer);
                         return planAgent.run(taskInput);
                     };
-                } else if (nextTaskUseTeamMode || command.type() == CliCommandParser.CommandType.SWITCH_TEAM) {
+                } else if (routing.mode() == TaskModeRouter.Mode.TEAM) {
                     snapshotMode = "team";
                     LlmClient activeClient = llmClient;
                     runTask = () -> {
@@ -837,6 +865,9 @@ public class Main {
                     runTask = () -> reactAgent.run(taskInput);
                 }
                 SnapshotService snapshotService = reactAgent.getToolRegistry().getSnapshotService();
+                if (!"auto-disabled".equals(routing.reason())) {
+                    ui.println("路由: " + snapshotMode + " [" + routing.ruleVersion() + "/" + routing.reason() + "]");
+                }
                 renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, snapshotMode));
                 String response = runWithCancelSupport(terminal,
                         ui,
@@ -844,8 +875,6 @@ public class Main {
                 if (!"react".equals(snapshotMode)) {
                     renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                 }
-                nextTaskUsePlanMode = false;
-                nextTaskUseTeamMode = false;
                 if (response != null && !response.isBlank()) {
                     ui.println(response);
                     ui.println();
@@ -1093,6 +1122,15 @@ public class Main {
                 reviewHandler,
                 System.out
         );
+    }
+
+    static TaskModeRouter.Decision routeTask(String input, CliCommandParser.CommandType command,
+                                            TaskModeRouter.Selection selection, boolean automatic) {
+        TaskModeRouter.Mode explicit = command == CliCommandParser.CommandType.SWITCH_PLAN
+                ? TaskModeRouter.Mode.PLAN : command == CliCommandParser.CommandType.SWITCH_TEAM
+                ? TaskModeRouter.Mode.TEAM : null;
+        // Consumption precedes mention expansion and execution, including failure/cancellation.
+        return selection.consume(input, explicit, automatic);
     }
 
     private static PlanExecuteAgent createPlanAgent(LlmClient llmClient, Agent reactAgent,
@@ -1556,6 +1594,10 @@ public class Main {
                 new SlashCommandHint("/plan ", "/plan <任务内容>", "直接用计划模式执行这条任务"),
                 new SlashCommandHint("/team", "/team", "下一条任务使用 Multi-Agent 协作模式"),
                 new SlashCommandHint("/team ", "/team <任务内容>", "直接用多 Agent 协作执行这条任务"),
+                new SlashCommandHint("/review", "/review", "只读审查当前本地工作区变更"),
+                new SlashCommandHint("/review --staged", "/review --staged", "只读审查 Git 暂存区变更"),
+                new SlashCommandHint("/review --base ", "/review --base <ref>", "按分支对比审查 <ref>...HEAD 变更"),
+                new SlashCommandHint("/review --patch ", "/review --patch <path>", "审查项目内指定 .diff/.patch 补丁文件"),
                 new SlashCommandHint("/hitl", "/hitl", "查看 HITL 状态"),
                 new SlashCommandHint("/hitl on", "/hitl on", "启用危险操作人工审批"),
                 new SlashCommandHint("/hitl off", "/hitl off", "关闭 HITL 审批"),
