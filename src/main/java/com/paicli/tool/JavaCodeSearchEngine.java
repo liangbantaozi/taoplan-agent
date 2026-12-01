@@ -1,5 +1,7 @@
 package com.paicli.tool;
 
+import com.paicli.review.ReviewPathPolicy;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
@@ -20,9 +22,15 @@ final class JavaCodeSearchEngine implements CodeSearchEngine {
     private static final long MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 
     private final Set<String> excludedDirs;
+    private final boolean review;
 
     JavaCodeSearchEngine(Set<String> excludedDirs) {
+        this(excludedDirs, false);
+    }
+
+    JavaCodeSearchEngine(Set<String> excludedDirs, boolean review) {
         this.excludedDirs = excludedDirs;
+        this.review = review;
     }
 
     @Override
@@ -32,7 +40,8 @@ final class JavaCodeSearchEngine implements CodeSearchEngine {
             int flags = request.caseSensitive() ? 0 : Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
             contentPattern = Pattern.compile(request.regex() ? request.query() : Pattern.quote(request.query()), flags);
         } catch (PatternSyntaxException e) {
-            return new CodeSearchResult("java", List.of(), false, "正则表达式无效: " + e.getMessage());
+            String reason = review ? "正则表达式无效" : "正则表达式无效: " + e.getMessage();
+            return new CodeSearchResult("java", List.of(), false, reason);
         }
 
         PathMatcher globMatcher = null;
@@ -52,7 +61,8 @@ final class JavaCodeSearchEngine implements CodeSearchEngine {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                     String name = dir.getFileName() == null ? "" : dir.getFileName().toString();
-                    if (!dir.equals(request.projectRoot()) && excludedDirs.contains(name)) {
+                    if ((!dir.equals(request.projectRoot()) && excludedDirs.contains(name))
+                            || (review && ReviewPathPolicy.resolveEntry(request.projectRoot(), dir) == null)) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     return FileVisitResult.CONTINUE;
@@ -60,7 +70,11 @@ final class JavaCodeSearchEngine implements CodeSearchEngine {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (matches.size() >= request.maxResults() || !Files.isRegularFile(file)) {
+                    if (matches.size() >= request.maxResults()) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    Path target = review ? ReviewPathPolicy.resolveEntry(request.projectRoot(), file) : file;
+                    if (target == null || !Files.isRegularFile(target)) {
                         return FileVisitResult.CONTINUE;
                     }
                     Path relative = request.projectRoot().relativize(file);
@@ -69,7 +83,7 @@ final class JavaCodeSearchEngine implements CodeSearchEngine {
                             && !finalFileNameGlobMatcher.matches(file.getFileName())) {
                         return FileVisitResult.CONTINUE;
                     }
-                    collectMatches(file, relative, contentPattern, request, matches, perFileMatches, headLimited);
+                    collectMatches(target, relative, contentPattern, request, matches, perFileMatches, headLimited);
                     return FileVisitResult.CONTINUE;
                 }
 
@@ -79,7 +93,7 @@ final class JavaCodeSearchEngine implements CodeSearchEngine {
                 }
             });
         } catch (Exception e) {
-            return new CodeSearchResult("java", matches, false, e.getMessage());
+            return new CodeSearchResult("java", matches, false, review ? "无法遍历搜索范围" : e.getMessage());
         }
 
         boolean partial = matches.size() >= request.maxResults() || headLimited[0];

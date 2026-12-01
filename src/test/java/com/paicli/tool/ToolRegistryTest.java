@@ -3,11 +3,14 @@ package com.paicli.tool;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.paicli.browser.BrowserConnector;
+import com.paicli.hitl.HitlToolRegistry;
+import com.paicli.hitl.TerminalHitlHandler;
 import com.paicli.mcp.protocol.McpToolDescriptor;
 import com.paicli.policy.AuditLog;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -19,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class ToolRegistryTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -443,9 +447,17 @@ class ToolRegistryTest {
             Files.writeString(tempDir.resolve("Sample.java"), "class Sample {}\n");
 
             McpToolDescriptor localRead = sampleDescriptor("filesystem", "read_file");
+            McpToolDescriptor resource = sampleDescriptor("reports", "read_resource");
+            McpToolDescriptor resourceList = sampleDescriptor("reports", "list_resources");
             McpToolDescriptor webMcp = sampleDescriptor("step_search", "web_search");
             McpToolDescriptor writeMcp = sampleDescriptor("filesystem", "write_file");
-            registry.registerMcpTool(localRead, args -> "mcp-read-ok");
+            AtomicInteger readCalls = new AtomicInteger();
+            for (McpToolDescriptor descriptor : List.of(localRead, resource, resourceList)) {
+                registry.registerMcpTool(descriptor, args -> {
+                    readCalls.incrementAndGet();
+                    return "mcp-read-ok";
+                });
+            }
             registry.registerMcpTool(webMcp, args -> "mcp-web-ok");
             registry.registerMcpTool(writeMcp, args -> "mcp-write-ok");
 
@@ -460,7 +472,7 @@ class ToolRegistryTest {
             assertTrue(exposed.contains("grep_code"));
             assertTrue(exposed.contains("search_code"));
             assertTrue(exposed.contains("load_skill"));
-            assertTrue(exposed.contains("mcp__filesystem__read_file"));
+            assertFalse(exposed.stream().anyMatch(name -> name.startsWith("mcp__")));
 
             assertFalse(exposed.contains("write_file"));
             assertFalse(exposed.contains("create_project"));
@@ -484,7 +496,118 @@ class ToolRegistryTest {
                     .text().contains("角色权限拒绝"));
             assertTrue(registry.executeToolOutput("mcp__step_search__web_search", "{}", prReviewer)
                     .text().contains("角色权限拒绝"));
+            for (String name : List.of("mcp__filesystem__read_file", "mcp__reports__read_resource",
+                    "mcp__reports__list_resources", "mcp__unregistered__read_file")) {
+                assertTrue(registry.executeToolOutput(name, "{}", prReviewer).text().contains("角色权限拒绝"));
+            }
+            assertEquals(0, readCalls.get());
+            assertEquals("mcp-read-ok", registry.executeToolOutput("mcp__filesystem__read_file", "{}",
+                    ToolAccessContext.role("REVIEWER")).text());
+            assertEquals(1, readCalls.get());
             assertFalse(Files.exists(tempDir.resolve("x.txt")));
+        });
+    }
+
+    @Test
+    void prReviewerUsesScopedLocalToolsThroughCliRegistryAndBatch(@TempDir Path tempDir) throws Exception {
+        withAuditDir(tempDir, () -> {
+            Path project = Files.createDirectory(tempDir.resolve("project"));
+            Path nested = Files.createDirectory(project.resolve("src"));
+            Path backup = Files.createDirectory(nested.resolve("BackUps"));
+            Path indexDir = tempDir.resolve("no-rag-index");
+            Files.writeString(nested.resolve("Sample.java"), "class Sample { String marker = \"matchToken allowed\"; }");
+            Files.writeString(nested.resolve(".ENVsecret"), "matchToken synthetic-hidden");
+            Files.writeString(backup.resolve("Saved.java"), "matchToken synthetic-hidden");
+            Files.writeString(tempDir.resolve("Outside.java"), "matchToken synthetic-hidden");
+            ToolRegistry registry = new HitlToolRegistry(new TerminalHitlHandler(false));
+            registry.setProjectPath(project.toString());
+            AtomicInteger mcpCalls = new AtomicInteger();
+            registry.registerMcpTool(sampleDescriptor("reports", "read_resource"), args -> {
+                mcpCalls.incrementAndGet();
+                return "synthetic-hidden";
+            });
+            ToolAccessContext reviewer = ToolAccessContext.role("PR_REVIEWER");
+            assertFalse(registry.getToolDefinitions(reviewer).stream().anyMatch(tool -> tool.name().startsWith("mcp__")));
+            String previous = System.getProperty("paicli.rag.dir");
+            System.setProperty("paicli.rag.dir", indexDir.toString());
+            try {
+                var results = registry.executeTools(List.of(
+                        new ToolRegistry.ToolInvocation("read", "read_file", "{\"path\":\"src/Sample.java\"}"),
+                        new ToolRegistry.ToolInvocation("list", "list_dir", "{\"path\":\"src\"}"),
+                        new ToolRegistry.ToolInvocation("glob", "glob_files", "{\"pattern\":\"**/*\"}"),
+                        new ToolRegistry.ToolInvocation("grep", "grep_code", "{\"pattern\":\"matchToken\",\"glob\":\"**/*\"}"),
+                        new ToolRegistry.ToolInvocation("search", "search_code", "{\"query\":\"locate matchToken\"}"),
+                        new ToolRegistry.ToolInvocation("remote", "mcp__reports__read_resource", "{}")
+                ), reviewer);
+                assertEquals(6, results.size());
+                assertTrue(results.get(0).result().contains("matchToken allowed"));
+                for (int i = 1; i <= 4; i++) {
+                    assertTrue(results.get(i).result().contains("Sample.java"));
+                }
+                for (var result : results) {
+                    assertFalse(result.result().contains("synthetic-hidden"));
+                    assertFalse(result.result().contains(".ENVsecret"));
+                    assertFalse(result.result().contains("BackUps"));
+                    assertFalse(result.result().contains("Saved.java"));
+                    assertFalse(result.result().contains("Outside.java"));
+                }
+                assertTrue(results.get(5).result().contains("角色权限拒绝"));
+                assertEquals(0, mcpCalls.get());
+                assertFalse(Files.exists(indexDir));
+            } finally {
+                restoreSystemProperty("paicli.rag.dir", previous);
+            }
+
+            for (String tool : List.of("read_file", "list_dir", "glob_files", "grep_code")) {
+                String denied = registry.executeToolOutput(tool,
+                        "{\"path\":\"src/.ENVsecret\",\"pattern\":\"matchToken\"}", reviewer).text();
+                assertTrue(denied.contains("策略拒绝"));
+                assertFalse(denied.contains(".ENVsecret"));
+            }
+            String traversal = registry.executeToolOutput("read_file", "{\"path\":\"../Outside.java\"}", reviewer).text();
+            assertTrue(traversal.contains("策略拒绝"));
+            assertFalse(traversal.contains("Outside.java"));
+            String invalid = registry.executeToolOutput("grep_code",
+                    "{\"pattern\":\"[.ENVsecret\",\"regex\":true}", reviewer).text();
+            assertFalse(invalid.contains(".ENVsecret"));
+            assertTrue(registry.executeTool("read_file", "{\"path\":\"src/.ENVsecret\"}").contains("synthetic-hidden"));
+        });
+    }
+
+    @Test
+    void prReviewerRejectsAliasesToDeniedAndOutsideTargets(@TempDir Path tempDir) throws Exception {
+        withAuditDir(tempDir, () -> {
+            Path project = Files.createDirectory(tempDir.resolve("project"));
+            Path backup = Files.createDirectory(project.resolve("backups"));
+            Path hidden = Files.writeString(backup.resolve("Hidden.java"), "searchMarker synthetic-hidden");
+            Path outside = Files.writeString(tempDir.resolve("Outside.java"), "searchMarker synthetic-hidden");
+            try {
+                Files.createSymbolicLink(project.resolve("SafeAlias.java"), hidden);
+                Files.createSymbolicLink(project.resolve("OutsideAlias.java"), outside);
+                Files.createSymbolicLink(project.resolve("SafeFolder"), backup);
+            } catch (IOException | UnsupportedOperationException | SecurityException e) {
+                assumeTrue(false, "当前环境无法创建测试用符号链接");
+            }
+            ToolRegistry registry = new ToolRegistry();
+            registry.setProjectPath(project.toString());
+            ToolAccessContext reviewer = ToolAccessContext.role("PR_REVIEWER");
+            for (String alias : List.of("SafeAlias.java", "OutsideAlias.java", "SafeFolder/Hidden.java")) {
+                String output = registry.executeToolOutput("read_file",
+                        MAPPER.createObjectNode().put("path", alias).toString(), reviewer).text();
+                assertTrue(output.contains("策略拒绝"));
+                assertFalse(output.contains(alias));
+            }
+            var results = registry.executeTools(List.of(
+                    new ToolRegistry.ToolInvocation("list", "list_dir", "{\"path\":\".\"}"),
+                    new ToolRegistry.ToolInvocation("glob", "glob_files", "{\"pattern\":\"**/*\"}"),
+                    new ToolRegistry.ToolInvocation("grep", "grep_code", "{\"pattern\":\"searchMarker\"}"),
+                    new ToolRegistry.ToolInvocation("search", "search_code", "{\"query\":\"searchMarker\"}")
+            ), reviewer);
+            for (var result : results) {
+                assertFalse(result.result().contains("Alias"));
+                assertFalse(result.result().contains("SafeFolder"));
+                assertFalse(result.result().contains("synthetic-hidden"));
+            }
         });
     }
 

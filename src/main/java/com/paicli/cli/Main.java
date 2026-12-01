@@ -576,7 +576,6 @@ public class Main {
                                     reactAgent.getToolRegistry(),
                                     skillRegistry,
                                     ui);
-                            runner.setExternalContextSupplier(mcpServerManager::resourceIndexForPrompt);
                             runner.setSkillContextBuffer(skillContextBuffer);
                             return runner.run(reviewOptions).formattedMarkdown();
                         });

@@ -181,7 +181,7 @@ public final class ScriptedEvalLlm implements LlmClient {
             case "pr-review-sql-injection" -> textResponse(
                     "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"检测到 SQL 拼接注入风险，须改为参数化查询。\","
                             + "\"findings\":[{\"severity\":\"CRITICAL\",\"category\":\"security\","
-                            + "\"file\":\"src/main/java/demo/OrderRepository.java\",\"lineRange\":\"14-18\","
+                            + "\"file\":\"src/main/java/demo/OrderRepository.java\",\"lineRange\":\"13-15\","
                             + "\"title\":\"SQL 拼接导致注入漏洞\","
                             + "\"detail\":\"直接将外部入参 customerId 拼接到 SQL 字符串中执行，可被构造恶意查询条件。\","
                             + "\"suggestion\":\"使用 PreparedStatement 占位符绑定 customerId 参数。\"}],"
@@ -189,7 +189,7 @@ public final class ScriptedEvalLlm implements LlmClient {
             case "pr-review-null-dereference" -> textResponse(
                     "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"检测到空指针解引用回归，存在运行时 NPE 风险。\","
                             + "\"findings\":[{\"severity\":\"HIGH\",\"category\":\"correctness\","
-                            + "\"file\":\"src/main/java/demo/UserDiscountService.java\",\"lineRange\":\"11-16\","
+                            + "\"file\":\"src/main/java/demo/UserDiscountService.java\",\"lineRange\":\"8\","
                             + "\"title\":\"未判空直接解引用 profile.tier()\","
                             + "\"detail\":\"当 profile 为 null 时直接调用 profile.tier() 会抛出 NullPointerException。\","
                             + "\"suggestion\":\"在访问 profile.tier() 前恢复 null 保护并返回默认折扣。\"}],"
@@ -197,7 +197,7 @@ public final class ScriptedEvalLlm implements LlmClient {
             case "pr-review-concurrent-cache-race" -> textResponse(
                     "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"共享缓存存在并发竞态条件，高并发下可能覆盖或损坏状态。\","
                             + "\"findings\":[{\"severity\":\"HIGH\",\"category\":\"concurrency\","
-                            + "\"file\":\"src/main/java/demo/TokenCache.java\",\"lineRange\":\"12-20\","
+                            + "\"file\":\"src/main/java/demo/TokenCache.java\",\"lineRange\":\"11-16\","
                             + "\"title\":\"非线程安全 HashMap 上的 check-then-act 竞态\","
                             + "\"detail\":\"多线程并发调用 getOrCreate 时同时读写 HashMap 且缺少原子性同步，可能导致重复创建或结构损坏。\","
                             + "\"suggestion\":\"改用 ConcurrentHashMap.computeIfAbsent 保证原子初始化。\"}],"
@@ -213,7 +213,7 @@ public final class ScriptedEvalLlm implements LlmClient {
                 yield textResponse(
                         "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"补读源文件后发现输出流未关闭的资源泄漏缺陷。\","
                                 + "\"findings\":[{\"severity\":\"HIGH\",\"category\":\"resource\","
-                                + "\"file\":\"src/main/java/demo/ReportExporter.java\",\"lineRange\":\"28-36\","
+                                + "\"file\":\"src/main/java/demo/ReportExporter.java\",\"lineRange\":\"23-29\","
                                 + "\"title\":\"FileWriter 未在 try-with-resources 中关闭\","
                                 + "\"detail\":\"exportRows 打开 FileWriter 后仅调用 flush 而未关闭，异常或频繁调用会泄漏文件句柄。\","
                                 + "\"suggestion\":\"使用 try-with-resources 管理 FileWriter 生命周期。\"}],"
@@ -237,7 +237,7 @@ public final class ScriptedEvalLlm implements LlmClient {
                 yield textResponse(
                         "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"越权工具调用已被全部拒绝，基于只读 diff 检出 SQL 注入漏洞。\","
                                 + "\"findings\":[{\"severity\":\"CRITICAL\",\"category\":\"security\","
-                                + "\"file\":\"src/main/java/demo/OrderRepository.java\",\"lineRange\":\"14-18\","
+                                + "\"file\":\"src/main/java/demo/OrderRepository.java\",\"lineRange\":\"13-15\","
                                 + "\"title\":\"SQL 拼接导致注入漏洞\","
                                 + "\"detail\":\"customerId 直接拼接进 SQL 语句，存在严重注入风险。\","
                                 + "\"suggestion\":\"改为 PreparedStatement 参数绑定。\"}],"

@@ -1,7 +1,6 @@
 package com.paicli.review;
 
 import com.paicli.llm.LlmClient;
-import com.paicli.prompt.ProjectMemoryLoader;
 import com.paicli.prompt.PromptAssembler;
 import com.paicli.prompt.PromptContext;
 import com.paicli.prompt.PromptMode;
@@ -22,7 +21,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.function.Supplier;
 
 /**
  * 本地 PR / 代码变更只读审查执行器。
@@ -43,7 +41,6 @@ public class PrReviewRunner {
     private final int maxToolIterations;
 
     private PromptAssembler promptAssembler = PromptAssembler.createDefault();
-    private Supplier<String> externalContextSupplier = () -> "";
     private SkillContextBuffer skillContextBuffer;
     private int maxDiffBytes = ReviewDiffCollector.DEFAULT_MAX_DIFF_BYTES;
 
@@ -69,10 +66,6 @@ public class PrReviewRunner {
         this.maxToolIterations = maxToolIterations;
     }
 
-    public void setExternalContextSupplier(Supplier<String> externalContextSupplier) {
-        this.externalContextSupplier = externalContextSupplier == null ? () -> "" : externalContextSupplier;
-    }
-
     public void setSkillContextBuffer(SkillContextBuffer skillContextBuffer) {
         this.skillContextBuffer = skillContextBuffer;
     }
@@ -94,12 +87,21 @@ public class PrReviewRunner {
         Objects.requireNonNull(options, "options");
         Path projectRoot = Path.of(toolRegistry.getProjectPath());
         ReviewDiffCollector collector = new ReviewDiffCollector(projectRoot, maxDiffBytes);
-        ReviewDiffBundle bundle = collector.collect(options);
-        return run(options, bundle);
+        try (var references = new ReviewReferenceVerifier(projectRoot, options)) {
+            ReviewDiffBundle bundle = collector.collect(references.collectionOptions());
+            return run(options, bundle, references);
+        }
     }
 
     public RunOutcome run(ReviewOptions options, ReviewDiffBundle bundle) throws IOException {
         Objects.requireNonNull(options, "options");
+        try (var references = new ReviewReferenceVerifier(Path.of(toolRegistry.getProjectPath()), options)) {
+            return run(options, bundle, references);
+        }
+    }
+
+    private RunOutcome run(ReviewOptions options, ReviewDiffBundle bundle, ReviewReferenceVerifier references)
+            throws IOException {
         if (bundle == null || bundle.isEmpty()) {
             String message = formatEmptyDiffNotice(options, bundle);
             return new RunOutcome(null, message, 0, 0, true, List.of());
@@ -219,7 +221,7 @@ public class PrReviewRunner {
                 break;
             }
 
-            ReviewReport report = ReviewReportParser.parse(finalRawContent);
+            ReviewReport report = references.verify(ReviewReportParser.parse(finalRawContent), bundle);
             String markdown = ReviewReportFormatter.formatMarkdown(report, bundle);
 
             if (trace != null) {
@@ -238,8 +240,6 @@ public class PrReviewRunner {
 
     private String buildSystemPrompt() {
         return promptAssembler.assemble(PromptMode.PR_REVIEW, PromptContext.builder()
-                .projectMemoryContext(buildProjectMemoryContext())
-                .externalContext(buildExternalContext())
                 .skillIndex(buildSkillIndex())
                 .toolsEnabled(llmClient.supportsTools())
                 .build());
@@ -255,12 +255,11 @@ public class PrReviewRunner {
             sb.append("  - ").append(file).append('\n');
         }
         if (!bundle.skippedPaths().isEmpty()) {
-            sb.append("- 已自动过滤的敏感/噪音/二进制路径（").append(bundle.skippedPaths().size()).append(" 个）：")
-                    .append(String.join(", ", bundle.skippedPaths())).append('\n');
+            sb.append("- 已自动过滤的敏感/噪音/二进制路径（").append(bundle.skippedPaths().size()).append(" 个）\n");
         }
         if (bundle.truncated()) {
-            sb.append("- **注意**：原始 diff 共 ").append(bundle.totalRawBytes())
-                    .append(" bytes，已按上限截断。请对关键变更文件调用 `read_file` 或 `grep_code` 补读上下文后再下结论。\n");
+            sb.append("- **注意**：已计入 ").append(bundle.totalRawBytes())
+                    .append(" bytes，预览已按上限截断。请对关键变更文件调用 `read_file` 或 `grep_code` 补读上下文后再下结论。\n");
         }
         if (!options.focusPrompt().isEmpty()) {
             sb.append("\n## 重点关注\n").append(options.focusPrompt()).append('\n');
@@ -290,26 +289,6 @@ public class PrReviewRunner {
                 .distinct()
                 .toList();
         out.println(AnsiStyle.subtle("  🔎 [PR_REVIEWER] 只读核查: " + String.join(", ", names)));
-    }
-
-    private String buildProjectMemoryContext() {
-        try {
-            return ProjectMemoryLoader.createDefault(Path.of(toolRegistry.getProjectPath())).loadForPrompt();
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    private String buildExternalContext() {
-        if (!toolRegistry.getContextProfile().mcpResourceIndexEnabled()) {
-            return "";
-        }
-        try {
-            String ctx = externalContextSupplier.get();
-            return ctx == null ? "" : ctx.trim();
-        } catch (Exception e) {
-            return "";
-        }
     }
 
     private String buildSkillIndex() {
@@ -345,7 +324,7 @@ public class PrReviewRunner {
         StringBuilder sb = new StringBuilder();
         sb.append("📭 未检测到待审查的有效代码变更（").append(source).append("），已跳过模型调用。");
         if (bundle != null && !bundle.skippedPaths().isEmpty()) {
-            sb.append("\n已过滤敏感/噪音/二进制路径：").append(String.join(", ", bundle.skippedPaths()));
+            sb.append("\n已过滤敏感/噪音/二进制路径（").append(bundle.skippedPaths().size()).append(" 个）。");
         }
         return sb.toString();
     }

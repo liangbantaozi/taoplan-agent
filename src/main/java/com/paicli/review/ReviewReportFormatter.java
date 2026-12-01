@@ -28,7 +28,7 @@ public final class ReviewReportFormatter {
             sb.append("- **范围**：").append(bundle.sourceDescription()).append('\n');
             sb.append("- **涉及文件**：").append(bundle.changedFiles().size()).append(" 个");
             if (bundle.truncated()) {
-                sb.append("（原始 diff ").append(bundle.totalRawBytes()).append(" bytes，已截断）");
+                sb.append("（已计入 ").append(bundle.totalRawBytes()).append(" bytes，预览已截断）");
             }
             sb.append('\n');
             if (!bundle.skippedPaths().isEmpty()) {
@@ -52,6 +52,7 @@ public final class ReviewReportFormatter {
                         .append("` — ")
                         .append(finding.title())
                         .append(" (`").append(finding.category()).append("`)\n");
+                sb.append("   - 引用：").append(finding.referenceStatus().label()).append('\n');
                 if (!finding.detail().isEmpty()) {
                     sb.append("   - 说明：").append(finding.detail()).append('\n');
                 }

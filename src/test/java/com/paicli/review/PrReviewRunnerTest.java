@@ -1,9 +1,12 @@
 package com.paicli.review;
 
 import com.paicli.llm.LlmClient;
+import com.paicli.review.ReviewFinding.ReferenceStatus;
 import com.paicli.tool.ToolRegistry;
 import com.paicli.trace.RunTraceCollector;
 import com.paicli.trace.RunTraceSnapshot;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.ObjectId;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -29,7 +32,7 @@ class PrReviewRunnerTest {
 
         PrReviewRunner runner = new PrReviewRunner(stub, registry, null, null);
         ReviewDiffBundle empty = new ReviewDiffBundle(
-                ReviewOptions.Mode.WORKING_TREE, "本地工作区", List.of(), "", false, 0, List.of());
+                ReviewOptions.Mode.WORKING_TREE, "本地工作区", List.of(), "", false, 0, List.of(".env.only-filtered"));
 
         PrReviewRunner.RunOutcome outcome = runner.run(ReviewOptions.workingTree(""), empty);
 
@@ -39,6 +42,8 @@ class PrReviewRunnerTest {
         assertEquals(0, stub.calls);
         assertNull(outcome.report());
         assertTrue(outcome.formattedMarkdown().contains("未检测到待审查的有效代码变更"));
+        assertTrue(outcome.formattedMarkdown().contains("已过滤敏感/噪音/二进制路径（1 个）"));
+        assertFalse(outcome.formattedMarkdown().contains(".env.only-filtered"));
     }
 
     @Test
@@ -106,8 +111,10 @@ class PrReviewRunnerTest {
         // HIGH finding must force REQUEST_CHANGES even though model said APPROVE.
         assertEquals(ReviewReport.Verdict.REQUEST_CHANGES, outcome.report().verdict());
         assertEquals("Service.java:3", outcome.report().findings().get(0).location());
+        assertEquals(ReferenceStatus.VERIFIED, outcome.report().findings().get(0).referenceStatus());
         assertTrue(outcome.formattedMarkdown().contains("REQUEST_CHANGES"));
         assertTrue(outcome.formattedMarkdown().contains("Service.java:3"));
+        assertTrue(outcome.formattedMarkdown().contains("引用：已核验"));
 
         // Verify exposed tools to LLM only contain local read-only built-ins.
         List<String> exposedNames = stub.exposedToolNames.get(0);
@@ -125,6 +132,105 @@ class PrReviewRunnerTest {
         assertTrue(snapshot.taskSuccess());
         assertEquals(2, snapshot.llmCallCount());
         assertEquals(1, snapshot.toolCallCount());
+    }
+
+    @Test
+    void verifiesStagedAndHeadCoordinatesAgainstTheirOwnGitSources(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("Service.java");
+        try (Git git = Git.init().setDirectory(tempDir.toFile()).call()) {
+            Files.writeString(file, "first\nsecond\nthird\n", StandardCharsets.UTF_8);
+            git.add().addFilepattern("Service.java").call();
+            ObjectId headTree;
+            try (var inserter = git.getRepository().newObjectInserter()) {
+                headTree = git.getRepository().readDirCache().writeTree(inserter);
+                inserter.flush();
+            }
+            Files.writeString(file, "first\nsecond\n", StandardCharsets.UTF_8);
+            git.add().addFilepattern("Service.java").call();
+            Files.writeString(file, "first\n", StandardCharsets.UTF_8);
+
+            ReviewOptions staged = ReviewOptions.staged("");
+            assertEquals(ReferenceStatus.VERIFIED, verifyFinding(tempDir, staged, exampleBundle(staged), "Service.java", "2"));
+            assertEquals(ReferenceStatus.INVALID, verifyFinding(tempDir, staged, exampleBundle(staged), "Service.java", "3"));
+
+            ReviewOptions baseRef = ReviewOptions.baseRef(headTree.name(), headTree.name(), "");
+            assertEquals(ReferenceStatus.VERIFIED,
+                    verifyFinding(tempDir, baseRef, exampleBundle(baseRef), "Service.java", "3"));
+            assertEquals(ReferenceStatus.INVALID,
+                    verifyFinding(tempDir, baseRef, exampleBundle(baseRef), "Service.java", "4"));
+
+            ReviewOptions workingTree = ReviewOptions.workingTree("");
+            assertEquals(ReferenceStatus.INVALID,
+                    verifyFinding(tempDir, workingTree, exampleBundle(workingTree), "Service.java", "2"));
+        }
+    }
+
+    @Test
+    void verifiesOnlyCompletePatchTargetLinesAndHidesSkippedPaths(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("Service.java"), "first\n", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("PAI.md"), "@.env\n", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve(".env"), "SYNTHETIC_IMPORTED_ENV=review-test-only\n", StandardCharsets.UTF_8);
+        String patch = """
+                diff --git a/Service.java b/Service.java
+                --- a/Service.java
+                +++ b/Service.java
+                @@ -6,3 +6,3 @@
+                 start
+                -old
+                +new
+                 end
+                """;
+        Files.writeString(tempDir.resolve("change.diff"), patch, StandardCharsets.UTF_8);
+        ReviewOptions options = ReviewOptions.patchFile("change.diff", tempDir, "");
+        StubLlmClient stub = findingReply("Service.java", "7");
+        assertEquals(ReferenceStatus.VERIFIED, runReview(tempDir, options, null, stub).report()
+                .findings().get(0).referenceStatus());
+
+        ReviewDiffBundle preview = new ReviewDiffBundle(ReviewOptions.Mode.PATCH_FILE, "测试",
+                List.of("Service.java"), patch, false, patch.length(), List.of(".env.synthetic-secret-name"));
+        StubLlmClient missing = findingReply("Service.java", "1");
+        PrReviewRunner.RunOutcome missingOutcome = runReview(tempDir, options, preview, missing);
+        assertEquals(ReferenceStatus.UNVERIFIABLE, missingOutcome.report().findings().get(0).referenceStatus());
+        assertTrue(missingOutcome.formattedMarkdown().contains("引用：缺少可核验材料"));
+        assertTrue(missing.requests.get(0).get(1).content().contains("路径（1 个）"));
+        assertFalse(missing.requests.get(0).get(1).content().contains(".env.synthetic-secret-name"));
+        assertTrue(missing.requests.get(0).stream().noneMatch(message -> message.content().contains("SYNTHETIC_IMPORTED_ENV")));
+
+        String partial = patch.substring(0, patch.indexOf("+new") + 3);
+        ReviewDiffBundle truncated = new ReviewDiffBundle(ReviewOptions.Mode.PATCH_FILE, "测试",
+                List.of("Service.java"), partial, true, patch.length(), List.of());
+        assertEquals(ReferenceStatus.UNVERIFIABLE, verifyFinding(tempDir, options, truncated, "Service.java", "6"));
+        assertEquals(ReferenceStatus.INVALID, verifyFinding(tempDir, options, preview, ".env.synthetic", "7"));
+        assertEquals(ReferenceStatus.INVALID, verifyFinding(tempDir, options, preview, "../Service.java", "7"));
+        assertEquals(ReferenceStatus.INVALID, verifyFinding(tempDir, options, preview, "Service.java", "7-1"));
+    }
+
+    private static ReviewDiffBundle exampleBundle(ReviewOptions options) {
+        return new ReviewDiffBundle(options.mode(), "测试", List.of("Service.java"), "+changed", false, 8, List.of());
+    }
+
+    private static ReferenceStatus verifyFinding(Path root, ReviewOptions options, ReviewDiffBundle bundle,
+                                                 String file, String lines) throws Exception {
+        PrReviewRunner.RunOutcome outcome = runReview(root, options, bundle, findingReply(file, lines));
+        assertEquals(ReviewReport.Verdict.REQUEST_CHANGES, outcome.report().verdict());
+        assertEquals(file + ":" + lines, outcome.report().findings().get(0).location());
+        return outcome.report().findings().get(0).referenceStatus();
+    }
+
+    private static StubLlmClient findingReply(String file, String lines) {
+        String json = """
+                {"verdict":"APPROVE","findings":[{"severity":"HIGH","file":"%s","lineRange":"%s",
+                "title":"待修复","referenceStatus":"VERIFIED"}]}
+                """.formatted(file, lines);
+        return new StubLlmClient(List.of(new LlmClient.ChatResponse("assistant", json, List.of(), 100, 20)));
+    }
+
+    private static PrReviewRunner.RunOutcome runReview(Path root, ReviewOptions options, ReviewDiffBundle bundle,
+                                                        StubLlmClient stub) throws Exception {
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(root.toString());
+        PrReviewRunner runner = new PrReviewRunner(stub, registry, null, null);
+        return bundle == null ? runner.run(options) : runner.run(options, bundle);
     }
 
     @Test
@@ -183,6 +289,7 @@ class PrReviewRunnerTest {
     private static final class StubLlmClient implements LlmClient {
         private final Queue<ChatResponse> responses;
         final List<List<String>> exposedToolNames = new ArrayList<>();
+        final List<List<Message>> requests = new ArrayList<>();
         int calls = 0;
 
         StubLlmClient(List<ChatResponse> responses) {
@@ -198,6 +305,7 @@ class PrReviewRunnerTest {
         public ChatResponse chat(List<Message> messages, List<Tool> tools, StreamListener listener) {
             calls++;
             exposedToolNames.add(tools == null ? List.of() : tools.stream().map(Tool::name).toList());
+            requests.add(List.copyOf(messages));
             return responses.isEmpty()
                     ? new ChatResponse("assistant", "", List.of(), 0, 0)
                     : responses.poll();

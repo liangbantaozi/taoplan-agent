@@ -13,8 +13,25 @@ public record ReviewFinding(
         String lineRange,
         String title,
         String detail,
-        String suggestion
+        String suggestion,
+        ReferenceStatus referenceStatus
 ) {
+    public enum ReferenceStatus {
+        VERIFIED("已核验"),
+        INVALID("无效"),
+        UNVERIFIABLE("缺少可核验材料");
+
+        private final String label;
+
+        ReferenceStatus(String label) {
+            this.label = label;
+        }
+
+        public String label() {
+            return label;
+        }
+    }
+
     public enum Severity {
         CRITICAL(0),
         HIGH(1),
@@ -57,6 +74,16 @@ public record ReviewFinding(
         title = normalize(title, "未命名问题");
         detail = normalize(detail, "");
         suggestion = normalize(suggestion, "");
+        referenceStatus = referenceStatus == null ? ReferenceStatus.UNVERIFIABLE : referenceStatus;
+    }
+
+    public ReviewFinding(Severity severity, String category, String file, String lineRange,
+                         String title, String detail, String suggestion) {
+        this(severity, category, file, lineRange, title, detail, suggestion, ReferenceStatus.UNVERIFIABLE);
+    }
+
+    ReviewFinding withReferenceStatus(ReferenceStatus status) {
+        return new ReviewFinding(severity, category, file, lineRange, title, detail, suggestion, status);
     }
 
     public String location() {

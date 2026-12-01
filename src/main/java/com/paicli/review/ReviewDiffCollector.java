@@ -1,6 +1,5 @@
 package com.paicli.review;
 
-import com.paicli.policy.PathGuard;
 import com.paicli.policy.PolicyException;
 
 import java.io.ByteArrayOutputStream;
@@ -8,25 +7,38 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 /**
- * 只读 Diff 收集器：安全调用 git 或读取项目内补丁文件，过滤敏感/噪音路径并按字节上限截断。
+ * 只读 Diff 收集器。限制输入、保留的区块和 UTF-8 预览，并在公开区块前核对两侧路径。
  */
 public class ReviewDiffCollector {
     public static final int DEFAULT_MAX_DIFF_BYTES = 64 * 1024;
+    static final int MAX_INPUT_BYTES = 2 * 1024 * 1024;
     private static final int MAX_UNTRACKED_FILE_BYTES = 64 * 1024;
-    private static final long GIT_TIMEOUT_SECONDS = 30;
-    private static final Set<String> IGNORED_DIRS = Set.of(
-            ".git", "target", ".home", ".m2", "tmp", "backups"
-    );
+    private static final int MAX_HEADER_LINE_CHARS = 8192;
+    private static final Duration GIT_TIMEOUT = Duration.ofSeconds(30);
+    private static final String DIFF_HEADER = "diff --git ";
+    private static final String NULL_PATH = "/dev/null";
+    private static final Pattern MODE = Pattern.compile("[0-7]{6}");
+    private static final Pattern EXTENDED_HEADER = Pattern.compile(
+            "index [0-9a-fA-F]+\\.\\.[0-9a-fA-F]+(?: [0-7]{6})?|(?:old|new) mode [0-7]{6}"
+                    + "|(?:similarity|dissimilarity) index [0-9]{1,3}%");
+    private static final List<String> DIFF_COMMAND = List.of(
+            "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--find-renames",
+            "--src-prefix=a/", "--dst-prefix=b/", "--unified=3");
 
     private final Path projectRoot;
     private final int maxDiffBytes;
@@ -45,367 +57,452 @@ public class ReviewDiffCollector {
 
     public ReviewDiffBundle collect(ReviewOptions options) throws IOException {
         Objects.requireNonNull(options, "options");
-        return switch (options.mode()) {
-            case WORKING_TREE -> collectWorkingTree();
-            case STAGED -> collectStaged();
-            case BASE_REF -> collectBaseRef(options.baseRef(), options.headRef());
-            case PATCH_FILE -> collectPatchFile(options.patchPath());
-        };
-    }
-
-    private ReviewDiffBundle collectWorkingTree() throws IOException {
-        String stagedDiff = runGit(List.of("git", "diff", "--cached", "--no-color", "--unified=3", "--"));
-        String unstagedDiff = runGit(List.of("git", "diff", "--no-color", "--unified=3", "--"));
-        String untrackedOut = runGit(List.of("git", "ls-files", "--others", "--exclude-standard"));
-
-        List<String> sections = new ArrayList<>();
-        Set<String> changedFiles = new LinkedHashSet<>();
-        Set<String> skippedPaths = new LinkedHashSet<>();
-
-        collectFilteredDiff(stagedDiff, sections, changedFiles, skippedPaths);
-        collectFilteredDiff(unstagedDiff, sections, changedFiles, skippedPaths);
-        collectUntrackedFiles(untrackedOut, sections, changedFiles, skippedPaths);
-
-        return buildBundle(
-                ReviewOptions.Mode.WORKING_TREE,
-                "本地工作区变更（staged + unstaged + 未跟踪文件）",
-                sections,
-                changedFiles,
-                skippedPaths
-        );
-    }
-
-    private ReviewDiffBundle collectStaged() throws IOException {
-        String stagedDiff = runGit(List.of("git", "diff", "--cached", "--no-color", "--unified=3", "--"));
-        List<String> sections = new ArrayList<>();
-        Set<String> changedFiles = new LinkedHashSet<>();
-        Set<String> skippedPaths = new LinkedHashSet<>();
-
-        collectFilteredDiff(stagedDiff, sections, changedFiles, skippedPaths);
-
-        return buildBundle(
-                ReviewOptions.Mode.STAGED,
-                "暂存区变更（git diff --cached）",
-                sections,
-                changedFiles,
-                skippedPaths
-        );
-    }
-
-    private ReviewDiffBundle collectBaseRef(String baseRef, String headRef) throws IOException {
-        ReviewOptions.validateGitRef(baseRef, "base ref");
-        ReviewOptions.validateGitRef(headRef, "head ref");
-        String range = baseRef + "..." + headRef;
-        String diff = runGit(List.of("git", "diff", "--no-color", "--unified=3", range, "--"));
-
-        List<String> sections = new ArrayList<>();
-        Set<String> changedFiles = new LinkedHashSet<>();
-        Set<String> skippedPaths = new LinkedHashSet<>();
-
-        collectFilteredDiff(diff, sections, changedFiles, skippedPaths);
-
-        return buildBundle(
-                ReviewOptions.Mode.BASE_REF,
-                "分支对比变更（" + range + "）",
-                sections,
-                changedFiles,
-                skippedPaths
-        );
-    }
-
-    private ReviewDiffBundle collectPatchFile(String patchPath) throws IOException {
-        String validated = ReviewOptions.validatePatchPath(patchPath, projectRoot);
-        Path safePath;
-        try {
-            safePath = new PathGuard(projectRoot.toString()).resolveSafe(validated);
-        } catch (PolicyException e) {
-            throw new IllegalArgumentException("--patch 路径越界: " + e.getMessage(), e);
-        }
-        if (!Files.exists(safePath) || !Files.isRegularFile(safePath)) {
-            throw new IOException("补丁文件不存在或不是普通文件: " + validated);
-        }
-        byte[] rawBytes = Files.readAllBytes(safePath);
-        if (isBinary(rawBytes)) {
-            throw new IOException("补丁文件疑似二进制内容，无法审查: " + validated);
-        }
-        String content = new String(rawBytes, StandardCharsets.UTF_8);
-
-        List<String> sections = new ArrayList<>();
-        Set<String> changedFiles = new LinkedHashSet<>();
-        Set<String> skippedPaths = new LinkedHashSet<>();
-
-        collectFilteredDiff(content, sections, changedFiles, skippedPaths);
-
-        return buildBundle(
-                ReviewOptions.Mode.PATCH_FILE,
-                "补丁文件（" + validated + "）",
-                sections,
-                changedFiles,
-                skippedPaths
-        );
-    }
-
-    private void collectUntrackedFiles(String untrackedOut,
-                                       List<String> sections,
-                                       Set<String> changedFiles,
-                                       Set<String> skippedPaths) throws IOException {
-        if (untrackedOut == null || untrackedOut.isBlank()) {
-            return;
-        }
-        PathGuard guard = new PathGuard(projectRoot.toString());
-        String[] lines = untrackedOut.replace("\r\n", "\n").split("\n");
-        for (String rawLine : lines) {
-            String rel = rawLine.trim().replace('\\', '/');
-            if (rel.isEmpty()) {
-                continue;
+        Preview preview = new Preview(maxDiffBytes);
+        String description;
+        switch (options.mode()) {
+            case WORKING_TREE -> {
+                collectGitDiff(preview, "--cached");
+                collectGitDiff(preview);
+                collectUntrackedFiles(git(List.of("ls-files", "-z", "--others", "--exclude-standard")), preview);
+                description = "本地工作区变更（staged + unstaged + 未跟踪文件）";
             }
-            if (isSensitiveOrIgnoredPath(rel)) {
-                skippedPaths.add(rel);
+            case STAGED -> {
+                collectGitDiff(preview, "--cached");
+                description = "暂存区变更（git diff --cached）";
+            }
+            case BASE_REF -> {
+                ReviewOptions.validateGitRef(options.baseRef(), "base ref");
+                ReviewOptions.validateGitRef(options.headRef(), "head ref");
+                String range = options.baseRef() + "..." + options.headRef();
+                collectGitDiff(preview, range);
+                description = "分支对比变更（" + range + "）";
+            }
+            case PATCH_FILE -> {
+                String validated = ReviewOptions.validatePatchPath(options.patchPath(), projectRoot);
+                Path patch;
+                try {
+                    patch = ReviewPathPolicy.resolveAllowed(projectRoot, validated);
+                } catch (PolicyException | InvalidPathException e) {
+                    throw new IllegalArgumentException("--patch 路径不可审查");
+                }
+                if (!Files.isRegularFile(patch)) {
+                    throw new IOException("补丁路径不是普通文件");
+                }
+                Captured input = readFilePrefix(patch, MAX_INPUT_BYTES);
+                if (isBinary(input.bytes())) {
+                    throw new IOException("补丁文件疑似二进制内容，无法审查");
+                }
+                collectFilteredDiff(input, preview);
+                description = "补丁文件（" + validated + "）";
+            }
+            default -> throw new IllegalArgumentException("未知审查模式");
+        }
+        return preview.build(options.mode(), description);
+    }
+
+    private void collectGitDiff(Preview preview, String... args) throws IOException {
+        List<String> command = new ArrayList<>(DIFF_COMMAND);
+        command.addAll(List.of(args));
+        command.add("--");
+        collectFilteredDiff(git(command), preview);
+    }
+
+    private Captured git(List<String> args) throws IOException {
+        List<String> command = new ArrayList<>(List.of("git", "--no-optional-locks", "-c", "core.quotePath=false"));
+        command.addAll(args);
+        return captureProcess(new ProcessBuilder(command).directory(projectRoot.toFile()), GIT_TIMEOUT, MAX_INPUT_BYTES);
+    }
+
+    static Captured captureProcess(ProcessBuilder builder, Duration timeout, int limit) throws IOException {
+        Process process = builder.start();
+        long deadline = System.nanoTime() + timeout.toNanos();
+        InputStream stdout = process.getInputStream();
+        InputStream stderr = process.getErrorStream();
+        FutureTask<Captured> output = new FutureTask<>(() -> {
+            try (stdout) {
+                return capture(stdout, limit, true);
+            }
+        });
+        FutureTask<Void> errors = new FutureTask<>(() -> {
+            try (stderr) {
+                stderr.transferTo(java.io.OutputStream.nullOutputStream());
+            }
+            return null;
+        });
+        startDaemon(output, "stdout");
+        startDaemon(errors, "stderr");
+
+        boolean finished = false;
+        try {
+            process.getOutputStream().close();
+            if (!process.waitFor(remaining(deadline), TimeUnit.NANOSECONDS)) {
+                throw new TimeoutException();
+            }
+            Captured captured = output.get(remaining(deadline), TimeUnit.NANOSECONDS);
+            errors.get(remaining(deadline), TimeUnit.NANOSECONDS);
+            finished = true;
+            if (process.exitValue() != 0) {
+                // Git diagnostics can include paths and raw patch text.
+                throw new IOException("审查子进程失败 (exit=" + process.exitValue() + ")");
+            }
+            return captured;
+        } catch (TimeoutException e) {
+            throw new IOException("审查子进程超时（" + timeout.toMillis() + " ms）", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("审查子进程被中断", e);
+        } catch (ExecutionException e) {
+            throw new IOException("审查子进程输出读取失败", e);
+        } finally {
+            if (!finished) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+                // Closing a pipe can wait for its reader's lock. Keep that wait off the review thread.
+                startDaemon(() -> closePipe(stdout), "close-stdout");
+                startDaemon(() -> closePipe(stderr), "close-stderr");
+            }
+        }
+    }
+
+    private static long remaining(long deadline) throws TimeoutException {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+            throw new TimeoutException();
+        }
+        return remaining;
+    }
+
+    private static void startDaemon(Runnable task, String name) {
+        Thread thread = new Thread(task, "paicli-review-" + name);
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static void closePipe(InputStream stream) {
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            // The process may already have closed the pipe.
+        }
+    }
+
+    private void collectUntrackedFiles(Captured paths, Preview preview) throws IOException {
+        preview.truncated |= paths.truncated();
+        String names = paths.text();
+        int remaining = MAX_INPUT_BYTES;
+        for (int start = 0, end; (end = names.indexOf('\0', start)) >= 0; start = end + 1) {
+            if (remaining == 0) {
+                preview.truncated = true;
+                return;
+            }
+            String path = validateRelativePath(names.substring(start, end));
+            if (path == null || ReviewPathPolicy.isSensitiveOrIgnoredPath(path)) {
+                preview.skip();
                 continue;
             }
             Path file;
             try {
-                file = guard.resolveSafe(rel);
-            } catch (PolicyException e) {
-                skippedPaths.add(rel);
+                file = ReviewPathPolicy.resolveAllowed(projectRoot, path);
+            } catch (PolicyException | InvalidPathException e) {
+                preview.skip();
                 continue;
             }
             if (!Files.isRegularFile(file)) {
                 continue;
             }
-            byte[] bytes = readBoundedBytes(file, MAX_UNTRACKED_FILE_BYTES + 1);
-            if (isBinary(bytes)) {
-                skippedPaths.add(rel);
+            int limit = Math.min(MAX_UNTRACKED_FILE_BYTES, remaining);
+            Captured input = readFilePrefix(file, limit);
+            // Count names and preview overhead too, so a list of empty files cannot accumulate unbounded work.
+            remaining = Math.max(0, remaining - input.bytes().length - path.length() - 128);
+            if (isBinary(input.bytes())) {
+                preview.skip();
                 continue;
             }
-            boolean fileTruncated = bytes.length > MAX_UNTRACKED_FILE_BYTES;
-            String text = new String(bytes, 0, Math.min(bytes.length, MAX_UNTRACKED_FILE_BYTES), StandardCharsets.UTF_8);
-            String[] fileLines = text.replace("\r\n", "\n").split("\n", -1);
-            StringBuilder section = new StringBuilder();
-            section.append("diff --git a/").append(rel).append(" b/").append(rel).append('\n');
-            section.append("new file mode 100644\n");
-            section.append("--- /dev/null\n");
-            section.append("+++ b/").append(rel).append('\n');
-            section.append("@@ -0,0 +1,").append(fileLines.length).append(" @@\n");
-            for (String line : fileLines) {
-                section.append('+').append(line).append('\n');
+            String text = input.text().replace("\r\n", "\n");
+            String[] lines = text.split("\n", -1);
+            String section = DIFF_HEADER + "a/" + path + " b/" + path
+                    + "\nnew file mode 100644\n--- /dev/null\n+++ b/" + path
+                    + "\n@@ -0,0 +1," + lines.length + " @@\n+" + String.join("\n+", lines);
+            preview.truncated |= input.truncated();
+            if (input.truncated()) {
+                section += "\n+... (未跟踪文件内容超过预览上限，已截断)";
             }
-            if (fileTruncated) {
-                section.append("+... (未跟踪文件内容超过预览上限，已截断)\n");
-            }
-            sections.add(section.toString().trim());
-            changedFiles.add(rel);
+            preview.add(path, section);
         }
     }
 
-    private void collectFilteredDiff(String rawDiff,
-                                     List<String> sections,
-                                     Set<String> changedFiles,
-                                     Set<String> skippedPaths) {
-        if (rawDiff == null || rawDiff.isBlank()) {
-            return;
-        }
-        String normalized = rawDiff.replace("\r\n", "\n");
-        List<String> rawSections = splitDiffSections(normalized);
-        for (String section : rawSections) {
-            if (section.isBlank()) {
-                continue;
+    private static void collectFilteredDiff(Captured input, Preview preview) {
+        preview.truncated |= input.truncated();
+        String text = input.text().replace("\r\n", "\n");
+        int start = text.startsWith(DIFF_HEADER) ? 0 : nextBlock(text, 0);
+        while (start >= 0) {
+            int next = nextBlock(text, start);
+            String section = text.substring(start, next < 0 ? text.length() : next);
+            String path = parseSectionPath(section, next < 0 && input.truncated());
+            if (path == null) {
+                preview.skip();
+            } else {
+                preview.add(path, section.stripTrailing());
             }
-            String path = extractPathFromSection(section);
-            if (path != null && isSensitiveOrIgnoredPath(path)) {
-                skippedPaths.add(path);
-                continue;
-            }
-            if (isBinaryDiffSection(section)) {
-                if (path != null) {
-                    skippedPaths.add(path);
-                }
-                continue;
-            }
-            sections.add(section.trim());
-            if (path != null && !path.isBlank()) {
-                changedFiles.add(path);
-            }
+            start = next;
         }
     }
 
-    private ReviewDiffBundle buildBundle(ReviewOptions.Mode mode,
-                                         String sourceDescription,
-                                         List<String> sections,
-                                         Set<String> changedFiles,
-                                         Set<String> skippedPaths) {
-        String combined = String.join("\n\n", sections);
-        byte[] rawUtf8 = combined.getBytes(StandardCharsets.UTF_8);
-        int totalRawBytes = rawUtf8.length;
-        if (totalRawBytes <= maxDiffBytes) {
-            return new ReviewDiffBundle(
-                    mode,
-                    sourceDescription,
-                    new ArrayList<>(changedFiles),
-                    combined,
-                    false,
-                    totalRawBytes,
-                    new ArrayList<>(skippedPaths)
-            );
-        }
-
-        String truncatedText = truncateByLines(combined, maxDiffBytes);
-        return new ReviewDiffBundle(
-                mode,
-                sourceDescription,
-                new ArrayList<>(changedFiles),
-                truncatedText,
-                true,
-                totalRawBytes,
-                new ArrayList<>(skippedPaths)
-        );
+    private static int nextBlock(String text, int start) {
+        int next = text.indexOf("\n" + DIFF_HEADER, start);
+        return next < 0 ? -1 : next + 1;
     }
 
-    private static String truncateByLines(String text, int maxBytes) {
-        String[] lines = text.split("\n", -1);
-        StringBuilder sb = new StringBuilder();
-        int usedBytes = 0;
-        for (String line : lines) {
-            byte[] lineBytes = (line + "\n").getBytes(StandardCharsets.UTF_8);
-            if (usedBytes + lineBytes.length > maxBytes) {
-                if (sb.isEmpty()) {
-                    // Single line exceeds budget: slice safely on char boundary.
-                    int limit = Math.max(1, maxBytes);
-                    int acc = 0;
-                    for (int i = 0; i < line.length(); i++) {
-                        int charBytes = String.valueOf(line.charAt(i)).getBytes(StandardCharsets.UTF_8).length;
-                        if (acc + charBytes > limit) {
-                            break;
-                        }
-                        sb.append(line.charAt(i));
-                        acc += charBytes;
-                    }
-                }
-                break;
-            }
-            sb.append(line).append('\n');
-            usedBytes += lineBytes.length;
-        }
-        return sb.toString().trim();
-    }
-
-    private static List<String> splitDiffSections(String diff) {
-        List<String> result = new ArrayList<>();
-        String[] lines = diff.split("\n", -1);
-        StringBuilder current = new StringBuilder();
-        boolean sawGitHeader = false;
-        for (String line : lines) {
-            if (line.startsWith("diff --git ")) {
-                if (sawGitHeader && !current.isEmpty()) {
-                    result.add(current.toString());
-                    current.setLength(0);
-                }
-                sawGitHeader = true;
-            }
-            current.append(line).append('\n');
-        }
-        if (!current.isEmpty()) {
-            result.add(current.toString());
-        }
-        return result;
-    }
-
-    private static String extractPathFromSection(String section) {
-        String[] lines = section.split("\n");
-        String fallbackA = null;
-        for (String line : lines) {
-            if (line.startsWith("+++ b/")) {
-                return cleanDiffPath(line.substring("+++ b/".length()));
-            }
-            if (line.startsWith("+++ ") && !line.startsWith("+++ /dev/null")) {
-                return cleanDiffPath(line.substring("+++ ".length()));
-            }
-            if (line.startsWith("--- a/")) {
-                fallbackA = cleanDiffPath(line.substring("--- a/".length()));
-            }
-            if (line.startsWith("diff --git ")) {
-                String[] parts = line.split("\\s+");
-                if (parts.length >= 4) {
-                    String bPath = parts[3];
-                    if (bPath.startsWith("b/")) {
-                        fallbackA = cleanDiffPath(bPath.substring(2));
-                    }
-                }
-            }
-        }
-        return fallbackA;
-    }
-
-    private static String cleanDiffPath(String raw) {
-        if (raw == null) {
+    private static String parseSectionPath(String section, boolean partial) {
+        int headerEnd = section.indexOf('\n');
+        if (headerEnd < 0 || headerEnd > MAX_HEADER_LINE_CHARS) {
             return null;
         }
-        String trimmed = raw.trim();
-        int tab = trimmed.indexOf('\t');
-        if (tab >= 0) {
-            trimmed = trimmed.substring(0, tab).trim();
-        }
-        if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length() >= 2) {
-            trimmed = trimmed.substring(1, trimmed.length() - 1);
-        }
-        trimmed = trimmed.replace('\\', '/');
-        if (trimmed.startsWith("a/") || trimmed.startsWith("b/")) {
-            trimmed = trimmed.substring(2);
-        }
-        if (trimmed.startsWith("./")) {
-            trimmed = trimmed.substring(2);
-        }
-        return trimmed;
-    }
 
-    private static boolean isBinaryDiffSection(String section) {
-        return section.contains("GIT binary patch")
-                || section.contains("Binary files ") && section.contains(" differ");
-    }
-
-    static boolean isSensitiveOrIgnoredPath(String relativePath) {
-        if (relativePath == null || relativePath.isBlank()) {
-            return false;
-        }
-        String normalized = relativePath.trim().replace('\\', '/');
-        while (normalized.startsWith("./")) {
-            normalized = normalized.substring(2);
-        }
-        if (normalized.startsWith("/")) {
-            normalized = normalized.substring(1);
-        }
-        String[] segments = normalized.split("/");
-        for (String seg : segments) {
-            if (seg.isEmpty()) {
+        String from = null;
+        String to = null;
+        String renameFrom = null;
+        String renameTo = null;
+        String copyFrom = null;
+        String copyTo = null;
+        boolean added = false;
+        boolean deleted = false;
+        boolean inHunk = false;
+        for (int start = headerEnd + 1; start < section.length(); ) {
+            int end = section.indexOf('\n', start);
+            if (end < 0) {
+                if (partial && !inHunk) {
+                    return null;
+                }
+                end = section.length();
+            }
+            if (!inHunk && end - start > MAX_HEADER_LINE_CHARS) {
+                return null;
+            }
+            String line = section.substring(start, end);
+            start = end + 1;
+            if (line.startsWith("@@ ")) {
+                inHunk = true;
                 continue;
             }
-            String lower = seg.toLowerCase(Locale.ROOT);
-            if (IGNORED_DIRS.contains(lower)) {
-                return true;
+            if (inHunk) {
+                if (!line.isEmpty() && " +-".indexOf(line.charAt(0)) < 0
+                        && !line.equals("\\ No newline at end of file")) {
+                    return null;
+                }
+                continue;
+            }
+
+            if (line.startsWith("--- ")) {
+                if (from != null || (from = sidePath(line.substring(4), "a/", true)) == null) {
+                    return null;
+                }
+            } else if (line.startsWith("+++ ")) {
+                if (to != null || (to = sidePath(line.substring(4), "b/", true)) == null) {
+                    return null;
+                }
+            } else if (line.startsWith("rename from ")) {
+                if (renameFrom != null || (renameFrom = sidePath(line.substring(12), "", false)) == null) {
+                    return null;
+                }
+            } else if (line.startsWith("rename to ")) {
+                if (renameTo != null || (renameTo = sidePath(line.substring(10), "", false)) == null) {
+                    return null;
+                }
+            } else if (line.startsWith("copy from ")) {
+                if (copyFrom != null || (copyFrom = sidePath(line.substring(10), "", false)) == null) {
+                    return null;
+                }
+            } else if (line.startsWith("copy to ")) {
+                if (copyTo != null || (copyTo = sidePath(line.substring(8), "", false)) == null) {
+                    return null;
+                }
+            } else if (line.startsWith("new file mode ")) {
+                if (added || !MODE.matcher(line.substring(14)).matches()) {
+                    return null;
+                }
+                added = true;
+            } else if (line.startsWith("deleted file mode ")) {
+                if (deleted || !MODE.matcher(line.substring(18)).matches()) {
+                    return null;
+                }
+                deleted = true;
+            } else if (!line.isBlank() && !EXTENDED_HEADER.matcher(line).matches()) {
+                // Binary and unrecognized extended headers must not be included.
+                return null;
             }
         }
-        String fileName = segments.length == 0 ? normalized : segments[segments.length - 1];
-        String lowerName = fileName.toLowerCase(Locale.ROOT);
-        return ".env".equals(lowerName) || lowerName.startsWith(".env.");
+
+        boolean rename = renameFrom != null || renameTo != null;
+        boolean copy = copyFrom != null || copyTo != null;
+        if ((!inHunk && partial) || (from == null) != (to == null) || (inHunk && from == null)
+                || rename && (renameFrom == null || renameTo == null) || copy && (copyFrom == null || copyTo == null)
+                || rename && copy || added && deleted) {
+            return null;
+        }
+        boolean noSource = NULL_PATH.equals(from);
+        boolean noTarget = NULL_PATH.equals(to);
+        if (noSource && noTarget || (rename || copy) && (added || deleted || noSource || noTarget)
+                || from != null && (added && !noSource || deleted && !noTarget)) {
+            return null;
+        }
+
+        String declaredFrom = rename ? renameFrom : copy ? copyFrom : null;
+        String declaredTo = rename ? renameTo : copy ? copyTo : null;
+        if (declaredFrom != null && from != null && (!declaredFrom.equals(from) || !declaredTo.equals(to))) {
+            return null;
+        }
+
+        String primaryPath = noTarget ? from : to;
+        String expectedFrom = declaredFrom != null ? declaredFrom : noSource ? primaryPath : from;
+        String expectedTo = declaredTo != null ? declaredTo : noTarget ? primaryPath : to;
+        PathPair pair = matchGitHeader(section.substring(DIFF_HEADER.length(), headerEnd),
+                expectedFrom, expectedTo, rename || copy);
+        if (pair == null || ReviewPathPolicy.isSensitiveOrIgnoredPath(pair.from())
+                || ReviewPathPolicy.isSensitiveOrIgnoredPath(pair.to())) {
+            return null;
+        }
+        return noTarget || deleted ? pair.from() : pair.to();
     }
 
-    private static byte[] readBoundedBytes(Path file, int maxBytes) throws IOException {
-        try (InputStream in = Files.newInputStream(file);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[4096];
-            int remaining = maxBytes;
-            int read;
-            while (remaining > 0 && (read = in.read(buf, 0, Math.min(buf.length, remaining))) != -1) {
-                out.write(buf, 0, read);
-                remaining -= read;
+    private static PathPair matchGitHeader(String header, String from, String to, boolean movement) {
+        PathPair match = null;
+        int candidates = 0;
+        for (int pos = header.indexOf(' '); pos >= 0; pos = header.indexOf(' ', pos + 1)) {
+            if (!header.startsWith("b/", pos + 1) && !header.startsWith("\"b/", pos + 1)) {
+                continue;
             }
-            return out.toByteArray();
+            if (++candidates > 32) {
+                return null; // Bound ambiguous unquoted header parsing.
+            }
+            String leftPath = sidePath(header.substring(0, pos), "a/", false);
+            String rightPath = sidePath(header.substring(pos + 1), "b/", false);
+            if (leftPath == null || rightPath == null
+                    || from != null && !from.equals(leftPath) || to != null && !to.equals(rightPath)
+                    || !movement && !leftPath.equals(rightPath)) {
+                continue;
+            }
+            if (match != null) {
+                return null;
+            }
+            match = new PathPair(leftPath, rightPath);
+        }
+        return match;
+    }
+
+    private record PathPair(String from, String to) {
+    }
+
+    private static String sidePath(String raw, String prefix, boolean fileMarker) {
+        if (fileMarker) {
+            int tab = raw.indexOf('\t');
+            if (tab >= 0) {
+                raw = raw.substring(0, tab);
+            }
+            if (NULL_PATH.equals(raw)) {
+                return NULL_PATH;
+            }
+        }
+        String unquoted = unquoteGitPath(raw);
+        if (unquoted == null || !unquoted.startsWith(prefix)) {
+            return null;
+        }
+        return validateRelativePath(unquoted.substring(prefix.length()));
+    }
+
+    private static String validateRelativePath(String path) {
+        if (path.isBlank() || path.startsWith("/") || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0
+                || path.indexOf('\uFFFD') >= 0 || path.codePoints().anyMatch(Character::isISOControl)) {
+            return null;
+        }
+        for (String segment : path.split("/", -1)) {
+            if (segment.isBlank() || segment.equals(".") || segment.equals("..")) {
+                return null;
+            }
+        }
+        try {
+            return Path.of(path).isAbsolute() ? null : path;
+        } catch (InvalidPathException e) {
+            return null;
+        }
+    }
+
+    static String unquoteGitPath(String value) {
+        if (!value.startsWith("\"")) {
+            return value.indexOf('"') < 0 ? value : null;
+        }
+        if (value.length() < 2 || !value.endsWith("\"")) {
+            return null;
+        }
+        String inner = value.substring(1, value.length() - 1);
+        ByteArrayOutputStream decoded = new ByteArrayOutputStream(inner.length());
+        for (int i = 0; i < inner.length(); ) {
+            int codePoint = inner.codePointAt(i);
+            i += Character.charCount(codePoint);
+            if (codePoint == '"') {
+                return null;
+            }
+            if (codePoint != '\\') {
+                decoded.writeBytes(new String(Character.toChars(codePoint)).getBytes(StandardCharsets.UTF_8));
+                continue;
+            }
+            if (i >= inner.length()) {
+                return null;
+            }
+            char escape = inner.charAt(i++);
+            if (escape == '\\' || escape == '"') {
+                decoded.write(escape);
+            } else if (escape >= '0' && escape <= '3' && i + 1 < inner.length()
+                    && isOctal(inner.charAt(i)) && isOctal(inner.charAt(i + 1))) {
+                decoded.write(Integer.parseInt(inner.substring(i - 1, i + 2), 8));
+                i += 2;
+            } else {
+                // Other valid Git escapes are control characters, which cannot be reviewed as paths.
+                return null;
+            }
+        }
+        return decoded.toString(StandardCharsets.UTF_8);
+    }
+
+    private static boolean isOctal(char c) {
+        return c >= '0' && c <= '7';
+    }
+
+    private static Captured readFilePrefix(Path file, int limit) throws IOException {
+        try (InputStream stream = Files.newInputStream(file)) {
+            return capture(stream, limit, false);
+        }
+    }
+
+    private static Captured capture(InputStream stream, int limit, boolean drain) throws IOException {
+        byte[] bytes = stream.readNBytes(limit);
+        boolean truncated = bytes.length == limit && stream.read() != -1;
+        if (drain && truncated) {
+            stream.transferTo(java.io.OutputStream.nullOutputStream());
+        }
+        return new Captured(bytes, truncated);
+    }
+
+    record Captured(byte[] bytes, boolean truncated) {
+        String text() {
+            int length = bytes.length;
+            if (truncated && length > 0) {
+                int lead = length - 1;
+                while (lead > 0 && (bytes[lead] & 0xc0) == 0x80) {
+                    lead--;
+                }
+                int first = bytes[lead] & 0xff;
+                int width = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : first >= 0xc0 ? 2 : 1;
+                if (length - lead < width) {
+                    length = lead;
+                }
+            }
+            return new String(bytes, 0, length, StandardCharsets.UTF_8);
         }
     }
 
     private static boolean isBinary(byte[] bytes) {
-        int limit = Math.min(bytes.length, 8192);
-        for (int i = 0; i < limit; i++) {
+        for (int i = 0; i < Math.min(bytes.length, 8192); i++) {
             if (bytes[i] == 0) {
                 return true;
             }
@@ -413,47 +510,69 @@ public class ReviewDiffCollector {
         return false;
     }
 
-    private String runGit(List<String> command) throws IOException {
-        ProcessBuilder pb = new ProcessBuilder(command);
-        pb.directory(projectRoot.toFile());
-        Process process = pb.start();
+    private static final class Preview {
+        private final int limit;
+        private final StringBuilder text = new StringBuilder();
+        private final Set<String> changed = new LinkedHashSet<>();
+        private final List<String> skipped = new ArrayList<>();
+        private int measuredBytes;
+        private int previewBytes;
+        private boolean truncated;
 
-        ByteArrayOutputStream stdout = new ByteArrayOutputStream();
-        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        private Preview(int limit) {
+            this.limit = limit;
+        }
 
-        Thread errThread = new Thread(() -> {
-            try (InputStream err = process.getErrorStream()) {
-                err.transferTo(stderr);
-            } catch (IOException ignored) {
+        private void skip() {
+            skipped.add("[已过滤]");
+        }
+
+        private void add(String path, String section) {
+            changed.add(path);
+            byte[] bytes = section.getBytes(StandardCharsets.UTF_8);
+            int separator = measuredBytes == 0 ? 0 : 2;
+            boolean previewFull = previewBytes < measuredBytes;
+            measuredBytes += bytes.length + separator;
+            if (previewFull) {
+                return;
             }
-        }, "paicli-review-git-stderr");
-        errThread.setDaemon(true);
-        errThread.start();
 
-        try (InputStream in = process.getInputStream()) {
-            in.transferTo(stdout);
+            int budget = limit - previewBytes - separator;
+            if (bytes.length <= budget) {
+                if (separator != 0) {
+                    text.append("\n\n");
+                }
+                text.append(section);
+                previewBytes += bytes.length + separator;
+                return;
+            }
+
+            truncated = true;
+            if (budget <= 0) {
+                return;
+            }
+            int length = budget;
+            while ((bytes[length] & 0xc0) == 0x80) {
+                length--;
+            }
+            int newline = length;
+            while (newline > 0 && bytes[newline - 1] != '\n') {
+                newline--;
+            }
+            if (newline > 0) {
+                length = newline - 1;
+            }
+            if (length > 0) {
+                if (separator != 0) {
+                    text.append("\n\n");
+                }
+                text.append(new String(bytes, 0, length, StandardCharsets.UTF_8));
+                previewBytes += separator + length;
+            }
         }
 
-        boolean finished;
-        try {
-            finished = process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            errThread.join(2000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            process.destroyForcibly();
-            throw new IOException("git 命令被中断", e);
+        private ReviewDiffBundle build(ReviewOptions.Mode mode, String source) {
+            return new ReviewDiffBundle(mode, source, new ArrayList<>(changed), text.toString(), truncated, measuredBytes, skipped);
         }
-
-        if (!finished) {
-            process.destroyForcibly();
-            throw new IOException("git 命令超时（" + GIT_TIMEOUT_SECONDS + "s）");
-        }
-        int exit = process.exitValue();
-        if (exit != 0) {
-            String errMsg = stderr.toString(StandardCharsets.UTF_8).trim();
-            throw new IOException("git 命令执行失败 (exit=" + exit + ")"
-                    + (errMsg.isEmpty() ? "" : ": " + errMsg));
-        }
-        return stdout.toString(StandardCharsets.UTF_8);
     }
 }

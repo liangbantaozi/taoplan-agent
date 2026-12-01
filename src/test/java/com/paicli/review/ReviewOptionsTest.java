@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -77,5 +78,16 @@ class ReviewOptionsTest {
         assertThrows(IllegalArgumentException.class, () -> ReviewOptions.parse("--patch .env", tempDir));
         assertThrows(IllegalArgumentException.class, () -> ReviewOptions.parse("--patch .env.local", tempDir));
         assertThrows(IllegalArgumentException.class, () -> ReviewOptions.parse("--patch target/out.diff", tempDir));
+    }
+
+    @Test
+    void patchValidationErrorsDoNotDiscloseRejectedPaths() {
+        for (String path : List.of("nested/.env-private", "backups/private.diff", "../outside.diff",
+                "/other/private.diff", "C:/other/private.diff", "invalid\0name.diff")) {
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                    () -> ReviewOptions.validatePatchPath(path, Path.of(".")));
+            assertFalse(failure.getMessage().contains(path));
+            assertNull(failure.getCause());
+        }
     }
 }

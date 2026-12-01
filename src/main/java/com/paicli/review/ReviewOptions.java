@@ -3,6 +3,7 @@ package com.paicli.review;
 import com.paicli.policy.PathGuard;
 import com.paicli.policy.PolicyException;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -193,27 +194,35 @@ public record ReviewOptions(
         String trimmed = rawPath.trim();
         String normalized = trimmed.replace('\\', '/');
         if (normalized.startsWith("/") || normalized.matches("^[A-Za-z]:.*")) {
-            throw new IllegalArgumentException("--patch 只允许项目根内的相对路径: " + rawPath);
+            throw new IllegalArgumentException("--patch 只允许项目根内的相对路径");
         }
-        Path parsed = Path.of(trimmed);
+        Path parsed;
+        try {
+            parsed = Path.of(normalized);
+        } catch (InvalidPathException e) {
+            throw new IllegalArgumentException("--patch 路径包含非法字符");
+        }
         if (parsed.isAbsolute()) {
-            throw new IllegalArgumentException("--patch 只允许项目根内的相对路径: " + rawPath);
+            throw new IllegalArgumentException("--patch 只允许项目根内的相对路径");
         }
         for (String segment : normalized.split("/")) {
             if ("..".equals(segment)) {
-                throw new IllegalArgumentException("--patch 路径禁止包含 '..' 越界段: " + rawPath);
+                throw new IllegalArgumentException("--patch 路径禁止包含 '..' 越界段");
             }
         }
         String cleanRelative = normalized.startsWith("./") ? normalized.substring(2) : normalized;
-        if (ReviewDiffCollector.isSensitiveOrIgnoredPath(cleanRelative)) {
-            throw new IllegalArgumentException("--patch 不允许读取敏感或忽略路径: " + rawPath);
+        if (ReviewPathPolicy.isSensitiveOrIgnoredPath(cleanRelative)) {
+            throw new IllegalArgumentException("--patch 不允许读取敏感或忽略路径");
         }
         if (projectRoot != null) {
             try {
                 PathGuard guard = new PathGuard(projectRoot.toString());
-                guard.resolveSafe(cleanRelative);
-            } catch (PolicyException e) {
-                throw new IllegalArgumentException("--patch 路径越界: " + e.getMessage(), e);
+                Path resolved = guard.resolveSafe(cleanRelative);
+                if (ReviewPathPolicy.isSensitiveOrIgnoredPath(guard.getRootPath().relativize(resolved).toString())) {
+                    throw new IllegalArgumentException("--patch 不允许读取敏感或忽略路径");
+                }
+            } catch (PolicyException | InvalidPathException e) {
+                throw new IllegalArgumentException("--patch 路径越界或非法");
             }
         }
         return cleanRelative;

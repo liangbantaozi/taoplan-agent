@@ -164,16 +164,8 @@ public final class ToolPermissionPolicy {
     }
 
     private static boolean isPrReviewerAllowed(String toolName, ToolPermissionLevel level) {
-        if (toolName == null || toolName.isBlank() || level != ToolPermissionLevel.READ_ONLY) {
-            return false;
-        }
-        if (toolName.startsWith("mcp__")) {
-            String normalized = normalize(toolName);
-            return !containsAny(normalized,
-                    "chrome-devtools", "browser", "playwright",
-                    "step_search", "web_search", "web_fetch", "web", "fetch", "http");
-        }
-        return PR_REVIEWER_LOCAL_READ_ONLY_BUILT_INS.contains(toolName);
+        return toolName != null && level == ToolPermissionLevel.READ_ONLY
+                && PR_REVIEWER_LOCAL_READ_ONLY_BUILT_INS.contains(toolName);
     }
 
     static boolean isReviewerTestCommand(String argumentsJson) {
