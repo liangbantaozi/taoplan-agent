@@ -110,10 +110,15 @@ public class SubAgent {
 
     private void maybeCompactHistory(PrintStream out) {
         if (historyCompactor == null) return;
-        ContextProfile profile = toolRegistry == null ? null : toolRegistry.getContextProfile();
-        if (profile == null) return;
+        ContextProfile toolProfile = toolRegistry == null ? null : toolRegistry.getContextProfile();
+        ContextProfile llmProfile = llmClient == null ? null : ContextProfile.from(llmClient);
+        int trigger = toolProfile != null && llmProfile != null
+                ? Math.min(toolProfile.compressionTriggerTokens(), llmProfile.compressionTriggerTokens())
+                : toolProfile != null ? toolProfile.compressionTriggerTokens()
+                : llmProfile != null ? llmProfile.compressionTriggerTokens() : -1;
+        if (trigger < 0) return;
         try {
-            boolean compacted = historyCompactor.compactIfNeeded(conversationHistory, profile.compressionTriggerTokens());
+            boolean compacted = historyCompactor.compactIfNeeded(conversationHistory, trigger);
             if (compacted && out != null) {
                 out.println("📦 [" + name + "] 上下文接近窗口上限，已把早期对话压缩为摘要后继续。");
             }

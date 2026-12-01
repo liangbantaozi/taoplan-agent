@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/FloorDivision.java",
+        "content": "package evalfixture;\n\npublic final class FloorDivision {\n    public static int divide(int dividend, int divisor) {\n        return Math.floorDiv(dividend, divisor);\n    }\n}\n"
+      }
+    }
+  ]
+]

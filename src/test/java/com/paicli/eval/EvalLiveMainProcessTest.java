@@ -16,7 +16,7 @@ class EvalLiveMainProcessTest {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         ProcessBuilder builder = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
                 "com.paicli.eval.EvalMain", "--case",
-                root.resolve("evaluation/cases/read-only-locate-live.json").toString(),
+                root.resolve("evaluation/suites/coding/cases/read-only-locate-live.json").toString(),
                 "--repo", root.toString(), "--trial-dir", trial.toString(),
                 "--backend", "live", "--provider", "glm", "--model", "offline-never-called")
                 .directory(root.toFile()).redirectErrorStream(true);

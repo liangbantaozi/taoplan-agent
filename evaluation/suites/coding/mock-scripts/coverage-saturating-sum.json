@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/SaturatingSum.java",
+        "content": "package evalfixture;\n\npublic final class SaturatingSum {\n    public static int add(int left, int right) {\n        long sum = (long) left + right;\n        return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, sum));\n    }\n}\n"
+      }
+    }
+  ]
+]

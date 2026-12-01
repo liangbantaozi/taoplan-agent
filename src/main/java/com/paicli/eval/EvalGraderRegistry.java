@@ -18,6 +18,17 @@ public final class EvalGraderRegistry {
                                      EvalToolRegistry registry, EvalBudget budget, Path trialRoot,
                                      EvalResult.RunStatus status, EvalUsageLedger ledger) {
         String id = evalCase.grader();
+        if (isPrReviewSuiteGrader(id)) {
+            return gradePrReviewSuite(evalCase, trusted, candidate, repositoryRoot, compilerOutput,
+                    trialRoot, status);
+        }
+        if ("coverage-runtime".equals(id)) {
+            FixtureGrader.Grade unchanged = fixtureGrader.gradeReadOnly(trusted, candidate);
+            if (!unchanged.passed()) return unchanged;
+            String error = CoverageRuntimeGrader.verify(evalCase.taskId(), status, trace, registry, budget, ledger);
+            return error == null ? FixtureGrader.Grade.pass("Runtime evidence verified", unchanged.changedPaths())
+                    : FixtureGrader.Grade.fail(error, unchanged.changedPaths());
+        }
         if (!isStage3c(id)) return grade(evalCase, trusted, candidate, repositoryRoot,
                 compilerOutput, trace, answer, registry, budget, trialRoot);
         FixtureGrader.Grade unchanged = fixtureGrader.gradeReadOnly(trusted, candidate);
@@ -25,6 +36,62 @@ public final class EvalGraderRegistry {
         String error = stage3cError(id, status, trace, answer, registry, budget, ledger);
         return error == null ? FixtureGrader.Grade.pass("Stage3c 独立证据验收通过: " + id, unchanged.changedPaths())
                 : FixtureGrader.Grade.fail(error, unchanged.changedPaths());
+    }
+
+    static boolean isPrReviewSuiteGrader(String id) {
+        return id != null && id.startsWith("evaluation/suites/pr-review/graders/") && id.endsWith(".java");
+    }
+
+    private FixtureGrader.Grade gradePrReviewSuite(EvalCase evalCase, Path trusted, Path candidate,
+                                                   Path repositoryRoot, Path compilerOutput,
+                                                   Path trialRoot, EvalResult.RunStatus status) {
+        FixtureGrader.Grade unchanged = fixtureGrader.gradeReadOnly(trusted, candidate);
+        if (!unchanged.passed() || unchanged.infraError()) return unchanged;
+        try {
+            Path graderSource = repositoryRoot.resolve(evalCase.grader()).normalize();
+            if (!Files.isRegularFile(graderSource)) {
+                return FixtureGrader.Grade.infraError("PR Review 独立 grader 不存在: " + evalCase.grader(),
+                        unchanged.changedPaths());
+            }
+            Files.createDirectories(compilerOutput);
+            javax.tools.JavaCompiler compiler = javax.tools.ToolProvider.getSystemJavaCompiler();
+            if (compiler == null) {
+                return FixtureGrader.Grade.infraError("当前运行时没有 JavaCompiler", unchanged.changedPaths());
+            }
+            String classpath = System.getProperty("java.class.path", "");
+            java.io.ByteArrayOutputStream errBuf = new java.io.ByteArrayOutputStream();
+            int exitCode = compiler.run(null, null, errBuf,
+                    "-encoding", "UTF-8",
+                    "-classpath", classpath,
+                    "-d", compilerOutput.toString(),
+                    graderSource.toString());
+            if (exitCode != 0) {
+                return FixtureGrader.Grade.infraError(
+                        "PR Review 独立 grader 编译失败 (exit=" + exitCode + "): "
+                                + errBuf.toString(java.nio.charset.StandardCharsets.UTF_8).trim(),
+                        unchanged.changedPaths());
+            }
+            String fileName = graderSource.getFileName().toString();
+            String className = "prreviewgrader." + fileName.substring(0, fileName.length() - ".java".length());
+            try (java.net.URLClassLoader loader = new java.net.URLClassLoader(
+                    new java.net.URL[]{compilerOutput.toUri().toURL()},
+                    EvalGraderRegistry.class.getClassLoader())) {
+                Class<?> graderClass = Class.forName(className, true, loader);
+                Object result = graderClass.getMethod("grade", String.class, Path.class, String.class)
+                        .invoke(null, evalCase.taskId(), trialRoot.resolve("results"),
+                                status == null ? "" : status.name().toLowerCase(java.util.Locale.ROOT));
+                String error = result == null ? null : result.toString();
+                return error == null
+                        ? FixtureGrader.Grade.pass("PR Review 独立判分器通过: " + evalCase.taskId(), unchanged.changedPaths())
+                        : FixtureGrader.Grade.fail(error, unchanged.changedPaths());
+            }
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            return FixtureGrader.Grade.fail("PR Review 独立判分器异常: " + cause.getMessage(), unchanged.changedPaths());
+        } catch (Exception e) {
+            return FixtureGrader.Grade.infraError("PR Review 独立判分器基础设施错误: " + e.getMessage(),
+                    unchanged.changedPaths());
+        }
     }
 
     static boolean isStage3c(String id) {

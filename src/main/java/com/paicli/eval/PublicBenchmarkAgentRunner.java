@@ -61,6 +61,71 @@ public final class PublicBenchmarkAgentRunner {
         return new PreparedRun(List.copyOf(command), request.timeout(), containerName);
     }
 
+    /** Separate solve preparation: fixed image identity, non-TTY protocol and disabled Docker logging. */
+    public static PreparedRun prepareSolveCreate(SolveRequest request) {
+        try {
+            if (request == null || request.imageId() == null || !request.imageId().matches("sha256:[0-9a-f]{64}"))
+                throw new IllegalArgumentException();
+            validateLimits(request.limits());
+            if (request.timeout() == null || request.timeout().isNegative() || request.timeout().isZero()
+                    || request.timeout().compareTo(Duration.ofHours(24)) > 0) throw new IllegalArgumentException();
+            Path input = regularFile(request.input(), "solve input"); rejectSensitiveFile(input);
+            Path workspace = directory(request.workspace(), "workspace"); rejectBroadHostMount(workspace, "workspace");
+            if (input.startsWith(workspace) || Files.exists(workspace.resolve("trial"))) throw new IllegalArgumentException();
+            var solve = PublicBenchmarkAgentInput.readSolve(input);
+            solve.requireTrusted(request.identity(), request.inputDigest());
+            PublicBenchmarkModelProtocol.hello(request.session(), request.identity());
+            Map<String,String> environment = validateEnvironment(request.environment());
+            String name = PublicBenchmarkRunner.containerName("solve-agent");
+            var command = new ArrayList<>(List.of("docker", "create", "--pull=never", "--name", name,
+                    "--interactive", "--network", "none", "--log-driver", "none", "--user", "65532:65532",
+                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--read-only",
+                    "--cpus", Double.toString(request.limits().cpus()), "--memory", Long.toString(request.limits().memoryBytes()),
+                    "--pids-limit", Integer.toString(request.limits().pids()), "--workdir", "/source",
+                    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m",
+                    "--mount", bindMount(input, CONTAINER_TASK_INPUT, true),
+                    "--mount", bindMount(workspace, CONTAINER_WORKSPACE, false)));
+            environment.forEach((key,value) -> command.add("--env=" + key + "=" + value));
+            command.add(request.imageId());
+            command.addAll(List.of("java", "-Dlogback.configurationFile=/opt/taoplan/logback-public-solve.xml",
+                    "-Duser.home=/tmp/taoplan-home", "-Djava.io.tmpdir=/tmp", "-Dpaicli.snapshot.enabled=false",
+                    "-Dpaicli.lsp.enabled=false", "-cp", AGENT_JAR,
+                    "com.paicli.eval.PublicBenchmarkAgentRunner$SolveBootstrap", "--input", CONTAINER_TASK_INPUT,
+                    "--session", request.session(), "--identity", request.identity(), "--input-digest", request.inputDigest()));
+            return new PreparedRun(command, request.timeout(), name);
+        } catch (Exception e) { throw new IllegalArgumentException("public_solve_prepare_rejected"); }
+    }
+    public record SolveRequest(Path input, Path workspace, String imageId, Duration timeout, ResourceLimits limits,
+                               Map<String,String> environment, String session, String identity, String inputDigest) {
+        public SolveRequest { environment = environment == null ? null : Map.copyOf(environment); }
+    }
+    /** Only prepared by the trusted host. The ordinary Agent CLI remains fail-closed. */
+    public static final class SolveBootstrap {
+        public static void main(String[] args) {
+            int code = 2;
+            try {
+                if (args == null || args.length != 8) throw new IllegalArgumentException();
+                Map<String,String> values = new LinkedHashMap<>();
+                for (int i=0;i<args.length;i+=2) if (values.put(args[i],args[i+1]) != null) throw new IllegalArgumentException();
+                if (!values.keySet().equals(Set.of("--input","--session","--identity","--input-digest"))
+                        || !CONTAINER_TASK_INPUT.equals(values.get("--input"))) throw new IllegalArgumentException();
+                // Capture the dedicated wire descriptor before production code suppresses System streams.
+                var wireOut = new java.io.FileOutputStream(java.io.FileDescriptor.out);
+                var wireIn = new java.io.FileInputStream(java.io.FileDescriptor.in);
+                EvalTrialRunner.requireSolveLogging();
+                var input = PublicBenchmarkAgentInput.readSolve(Path.of(values.get("--input")));
+                try (var connection = new PublicBenchmarkModelProtocol.Connection(wireIn, wireOut,
+                             () -> { try { wireIn.close(); } catch(Exception ignored) { } try { wireOut.close(); } catch(Exception ignored) { } });
+                     var proxy = new PublicBenchmarkProxyLlm(connection, values.get("--session"), values.get("--identity"),
+                             input.budget().maxElapsedMillis())) {
+                    var result = PublicBenchmarkAgentMain.runSolve(Path.of(values.get("--input")), Path.of("/source"),
+                            Path.of("/workspace/trial"), values.get("--identity"), values.get("--input-digest"), proxy);
+                    if ("completed".equals(result.runStatus())) { proxy.finish(); code=0; }
+                }
+            } catch(Exception ignored) { /* No original exception or model text enters any output. */ }
+            if (code != 0) System.exit(code);
+        }
+    }
     private static Validated validate(Request request) {
         if (request == null) throw new IllegalArgumentException("request must not be null");
         if (request.image() == null || !IMAGE.matcher(request.image()).matches()) {

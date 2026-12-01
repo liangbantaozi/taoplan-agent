@@ -16,6 +16,56 @@ from collections import Counter
 
 SECRET = re.compile(r"(?i)(api[_-]?key|token|secret|password)(\s*[:=]\s*)([^\s,;]+)")
 BEARER = re.compile(r"(?i)bearer\s+[a-z0-9._~+/-]+=*")
+LIVE_LOGBACK_CONFIG = '<configuration><root level="OFF"/></configuration>\n'
+CODING_MANIFEST = pathlib.Path("evaluation/suites/coding/manifest.json")
+CODING_MODES = ["react", "plan", "team"]
+
+
+def load_coding_manifest(repo):
+    manifest = json.loads((repo / CODING_MANIFEST).read_text(encoding="utf-8"))
+    if (manifest.get("suiteId"), manifest.get("backend"), manifest.get("modes")) != ("coding", "mock", CODING_MODES):
+        raise ValueError("invalid coding manifest identity or modes")
+    paths = manifest.get("cases")
+    if (not isinstance(manifest.get("datasetVersion"), str) or not manifest["datasetVersion"]
+            or not isinstance(paths, list) or not paths
+            or any(not isinstance(name, str) or not re.fullmatch(
+                r"evaluation/suites/coding/cases/[a-z0-9-]+\.json", name) or name.endswith("-live.json") for name in paths)
+            or len(set(paths)) != len(paths)):
+        raise ValueError("invalid or duplicate coding manifest case path")
+    case_directory = repo / CODING_MANIFEST.parent / "cases"
+    # Inventory only rejects omissions. Execution uses the explicit ordered manifest.
+    disk = {path.relative_to(repo).as_posix() for path in case_directory.glob("*.json")
+            if path.name != "read-only-locate-live.json"}
+    if set(paths) != disk:
+        raise ValueError("coding manifest does not match the offline case inventory")
+    cases = []
+    for name in paths:
+        path = repo / name
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("coding manifest case is not a regular in-repository file")
+        case = json.loads(path.read_text(encoding="utf-8"))
+        modes = case.get("modes", CODING_MODES)
+        if (case.get("taskId") != path.stem or not isinstance(modes, list) or not modes
+                or any(mode not in CODING_MODES for mode in modes) or len(set(modes)) != len(modes)):
+            raise ValueError("coding manifest case identity or applicability is invalid")
+        cases.append((path, case))
+    return manifest, cases
+
+
+def captured_streams(backend, stdout, stderr):
+    if backend == "live":
+        return "[live stdout capture disabled]", "[live stderr capture disabled]"
+    return redact(stdout[-4000:]), redact(stderr[-4000:])
+
+
+def reported_reason(backend, result, stderr):
+    if backend != "live":
+        return redact(result.get("reason", stderr[-1000:]))
+    safe = {"live_verifier_pass", "live_verifier_fail", "live_agent_error",
+            "live_infra_error", "live_budget_stop", "live_call_usage_incomplete",
+            "outer timeout terminated process tree", "missing, invalid or mismatched result"}
+    reason = result.get("reason")
+    return reason if reason in safe else "live result reason capture disabled"
 
 
 def redact(value: str) -> str:
@@ -43,8 +93,10 @@ def java_command(args, repo, case_path, trial_dir, mode,
                "-Dsun.stderr.encoding=UTF-8", f"-Duser.home={bootstrap_home}",
                f"-Djava.io.tmpdir={bootstrap_temp}", f"-Dpaicli.audit.dir={bootstrap_audit}"]
     if args.backend == "live":
-        # Agent INFO logs carry model reasoning text; live evidence must not retain raw responses.
-        command.append("-Dpaicli.log.level=ERROR")
+        # No appenders: even provider exceptions must not be persisted or trigger log cleanup.
+        config = bootstrap_home.parent / "logback-no-appender.xml"
+        config.write_text(LIVE_LOGBACK_CONFIG, encoding="utf-8")
+        command.append(f"-Dlogback.configurationFile={config}")
     command += ["-cp", args.classpath, "com.paicli.eval.EvalMain",
                 "--case", str(case_path), "--repo", str(repo),
                 "--trial-dir", str(trial_dir), "--mode", mode,
@@ -130,12 +182,20 @@ def build_identity(args, repo, cases):
         grader = data["grader"]
         grader_path = (repo / grader).resolve() if grader.startswith("evaluation/") else repo / "src/main/java/com/paicli/eval/EvalGraderRegistry.java"
         grader_path.relative_to(repo)
-        identities.append({"taskId": data["taskId"], "datasetVersion": data["datasetVersion"],
+        case_identity = {"taskId": data["taskId"], "datasetVersion": data["datasetVersion"],
                            "caseSha256": fingerprint(path), "fixtureSha256": fingerprint(fixture),
                            "grader": grader, "graderSha256": fingerprint(grader_path),
                            "graderHarnessSha256": fingerprint(repo / "src/main/java/com/paicli/eval/FixtureGrader.java"),
                            "budget": data.get("budget", {"maxLlmCalls": 16, "maxTotalTokens": 50000, "maxToolCalls": 20, "maxElapsedMillis": 120000}),
-                           "modes": data.get("modes", ["react", "plan", "team"])})
+                           "modes": data.get("modes", CODING_MODES)}
+        if args.backend == "mock" and data.get("mockScenario") == "coverage-script":
+            script = (repo / CODING_MANIFEST.parent / "mock-scripts" / (data["taskId"] + ".json")).resolve()
+            script.relative_to(repo)
+            case_identity["mockScriptSha256"] = fingerprint(script)
+        if grader == "coverage-runtime":
+            case_identity["graderImplementationSha256"] = fingerprint(
+                repo / "src/main/java/com/paicli/eval/CoverageRuntimeGrader.java")
+        identities.append(case_identity)
     return {"backend": args.backend, "provider": args.provider if args.backend == "live" else "mock",
             "model": args.model if args.backend == "live" else "deterministic-eval-mock-v2",
             "endpointSha256": hashlib.sha256((args.base_url or "provider-default").encode()).hexdigest(),
@@ -148,17 +208,25 @@ def build_identity(args, repo, cases):
                             "hostSha256": hashlib.sha256(platform.node().encode()).hexdigest(),
                             "python": platform.python_version(), "java": redact(java_version_identity(capture(["java", "-version"]))),
                             "childEnvironmentPolicy": "allowlist-v1", "timing": "monotonic-process-wall-v1"},
+            "liveEvidencePolicy": ({"version": "no-payload-v1",
+                                    "logbackConfigurationSha256": hashlib.sha256(LIVE_LOGBACK_CONFIG.encode()).hexdigest()}
+                                   if args.backend == "live" else None),
             "code": {"revision": capture(["git", "rev-parse", "HEAD"]),
                      "sourceSha256": fingerprint(repo / "src/main"),
                      "classpathSha256": [fingerprint((repo / item).resolve()) for item in args.classpath.split(os.pathsep)]}}
 
 
-def read_result(path, task_id, mode, trial_id):
+def read_result(path, task_id, mode, trial_id, expected_backend=None):
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(result, dict) or any(result.get(k) != v for k, v in
                 (("taskId", task_id), ("mode", mode), ("trialId", trial_id))):
             raise ValueError("mismatched identity")
+        if expected_backend is not None:
+            backends = [item.get("summary") for item in result.get("evidence", [])
+                        if isinstance(item, dict) and item.get("type") == "backend"]
+            if backends != [expected_backend]:
+                raise ValueError("mismatched backend evidence")
         if result.get("evalVerdict") not in ("pass", "fail", "not_evaluated"):
             raise ValueError("invalid verdict")
         if result.get("runStatus") not in ("not_started", "completed", "error", "timeout", "budget_exceeded", "cancelled"):
@@ -168,7 +236,7 @@ def read_result(path, task_id, mode, trial_id):
         if result["runStatus"] == "not_started" and result["evalVerdict"] != "not_evaluated":
             raise ValueError("invalid not-started verdict")
         return result
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):
         return {"evalVerdict": "not_evaluated", "errorCategory": "infra_error", "reason": "missing, invalid or mismatched result"}
 
 
@@ -198,9 +266,12 @@ def summarize_rows(results: list[dict]) -> dict:
                 "llmCalls": metric([item.get("llmCalls") for item in started])["total"],
                 "tokens": metric([item.get("tokens") for item in started])["total"],
                 "cost": None, "costStatus": "unknown"}
+    modes_to_include = ["react", "plan", "team"]
+    if any(item.get("mode") == "review" for item in results):
+        modes_to_include.append("review")
     return {"overall": summarize(results),
             "byMode": {mode: summarize([item for item in results if item["mode"] == mode])
-                       for mode in ("react", "plan", "team")}}
+                       for mode in modes_to_include}}
 
 
 def batch_succeeded(results: list[dict]) -> bool:
@@ -219,7 +290,7 @@ def write_markdown(path: pathlib.Path, results: list[dict], summary: dict, backe
     lines = [f"# TaoPlan Evaluation ({backend})", "", description, "",
              "| Mode | Applicable | Started | Valid | Pass | Fail | Infra | Cancel/unclassified | Not started | N/A | Excluded | Exclusion | LLM calls | Tokens |",
              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
-    for mode in ("react", "plan", "team"):
+    for mode in summary["byMode"]:
         row = summary["byMode"][mode]
         exclusion = "n/a" if row["exclusionRate"] is None else f"{row['exclusionRate']:.1%}"
         lines.append(f"| {mode} | {row['applicable']} | {row['started']} | {row['valid']} | "
@@ -253,7 +324,7 @@ def main() -> int:
     parser.add_argument("--output-root", required=True, type=pathlib.Path)
     parser.add_argument("--classpath", required=True)
     parser.add_argument("--timeout-seconds", type=int, default=60)
-    parser.add_argument("--modes", nargs="+", choices=("react", "plan", "team"),
+    parser.add_argument("--modes", nargs="+", choices=("react", "plan", "team", "review"),
                         default=["react"])
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--backend", choices=("mock", "live"), default="mock")
@@ -264,7 +335,8 @@ def main() -> int:
     parser.add_argument("--max-total-llm-calls", type=int, default=1000000)
     parser.add_argument("--max-total-tokens", type=int, default=1000000000)
     parser.add_argument("--max-total-elapsed-seconds", type=int, default=3600)
-    parser.add_argument("cases", nargs="+")
+    parser.add_argument("--coding-manifest", action="store_true")
+    parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
     repo = args.repo.resolve()
     output = args.output_root.resolve()
@@ -274,6 +346,15 @@ def main() -> int:
         parser.error("repetitions must be positive")
     if len(set(args.modes)) != len(args.modes) or min(args.timeout_seconds, args.max_total_llm_calls, args.max_total_tokens, args.max_total_elapsed_seconds) <= 0:
         parser.error("modes must be unique and budgets positive")
+    if args.coding_manifest:
+        if args.cases or args.backend != "mock" or args.modes != CODING_MODES or args.repetitions != 1:
+            parser.error("--coding-manifest requires mock, react plan team, one repeat and no explicit case paths")
+        try:
+            manifest, cases = load_coding_manifest(repo)
+        except (OSError, TypeError, ValueError, AttributeError) as error:
+            parser.error("cannot validate coding manifest: " + str(error))
+    elif not args.cases:
+        parser.error("supply case paths or --coding-manifest")
     if args.backend == "live":
         if not args.confirm_live_readonly:
             parser.error("live backend requires --confirm-live-readonly")
@@ -283,10 +364,14 @@ def main() -> int:
             parser.error("live backend requires TAOPLAN_EVAL_API_KEY")
         if os.environ.get("TAOPLAN_EVAL_LIVE_AUTHORIZED") != "gate-a2-approved":
             parser.error("live execution remains blocked until Gate A2 approval")
-    cases = [((repo / name).resolve(), json.loads((repo / name).read_text(encoding="utf-8"))) for name in args.cases]
+    if not args.coding_manifest:
+        cases = [((repo / name).resolve(), json.loads((repo / name).read_text(encoding="utf-8"))) for name in args.cases]
     if len({data["taskId"] for _, data in cases}) != len(cases):
         parser.error("duplicate task identity")
     identity = build_identity(args, repo, cases)
+    if args.coding_manifest:
+        identity["codingManifest"] = {"datasetVersion": manifest["datasetVersion"],
+                                      "sha256": fingerprint(repo / CODING_MANIFEST)}
     started_at = time.monotonic()
     total_calls = 0
     total_tokens = 0
@@ -337,9 +422,9 @@ def main() -> int:
                                     "mode": mode, "repeat": repeat, "processStatus": "not_started",
                                     "exitCode": None, "trialDir": str(trial_dir),
                                     "evalVerdict": "not_evaluated", "runStatus": "not_started",
-                                    "errorCategory": None, "reason": redact(str(error)),
+                                    "errorCategory": None, "reason": "live process launch failed" if args.backend == "live" else redact(str(error)),
                                     "llmCalls": 0, "tokens": 0, "stdout": "",
-                                    "stderr": redact(str(error))})
+                                    "stderr": "[live stderr capture disabled]" if args.backend == "live" else redact(str(error))})
                     continue
                 try:
                     stdout, stderr = process.communicate(timeout=args.timeout_seconds)
@@ -348,7 +433,8 @@ def main() -> int:
                     terminate_tree(process)
                     stdout, stderr, status = "", "outer timeout terminated process tree", "timeout"
                 result_path = trial_dir / "results" / "result.json"
-                trial_result = read_result(result_path, case_data["taskId"], mode, trial_id)
+                trial_result = read_result(result_path, case_data["taskId"], mode, trial_id,
+                                           expected_backend="mock" if args.coding_manifest else None)
                 if status == "timeout":
                     trial_result.update({"evalVerdict": "not_evaluated", "runStatus": "timeout",
                                          "errorCategory": None,
@@ -360,16 +446,17 @@ def main() -> int:
                 # Unknown usage stops subsequent calls rather than silently granting budget.
                 total_calls += trial_calls if trial_calls is not None else args.max_total_llm_calls
                 total_tokens += trial_tokens if trial_tokens is not None else args.max_total_tokens
+                safe_stdout, safe_stderr = captured_streams(args.backend, stdout, stderr)
                 results.append({"trialId": trial_id, "taskId": case_data["taskId"],
                                 "mode": mode, "repeat": repeat, "processStatus": status,
                                 "exitCode": process.returncode, "trialDir": str(trial_dir),
                                 "evalVerdict": trial_result.get("evalVerdict", "not_evaluated"),
                                 "runStatus": trial_result.get("runStatus", status),
                                 "errorCategory": trial_result.get("errorCategory"),
-                                "reason": redact(trial_result.get("reason", stderr[-1000:])),
+                                "reason": reported_reason(args.backend, trial_result, stderr),
                                 "llmCalls": trial_calls, "tokens": trial_tokens,
                                 "elapsedMillis": (time.monotonic() - trial_started) * 1000,
-                                "stdout": redact(stdout[-4000:]), "stderr": redact(stderr[-4000:])})
+                                "stdout": safe_stdout, "stderr": safe_stderr})
     timestamp = int(time.time())
     summary = output / f"process-summary-{timestamp}.json"
     counts = summarize_rows(results)

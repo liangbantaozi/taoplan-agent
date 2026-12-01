@@ -13,6 +13,59 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class PublicBenchmarkAgentInputTest {
     @TempDir Path temp;
 
+    @Test void solveInputIsSeparateStrictAndTrustedByIndependentDigest() throws Exception {
+        var input = PublicBenchmarkSolveToolPolicyTest.input(temp.resolve("source"));
+        assertEquals(input, PublicBenchmarkAgentInput.readSolve(write(input.toJson())));
+        input.requireTrusted(PublicBenchmarkSolveToolPolicyTest.ID, input.digest());
+        assertThrows(IllegalArgumentException.class, () -> input.requireTrusted("b".repeat(64), input.digest()));
+        assertThrows(IllegalArgumentException.class, () -> input.requireTrusted(PublicBenchmarkSolveToolPolicyTest.ID, "b".repeat(64)));
+        assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkAgentInput.read(write(input.toJson())));
+        assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkAgentInput.readSolve(write(valid("react"))));
+    }
+    @Test void solveRejectsHostFieldsDuplicatesUnsafePromptAndMalformedBytes() throws Exception {
+        String json = PublicBenchmarkSolveToolPolicyTest.input(temp.resolve("source")).toJson();
+        for (String changed : new String[]{json + " {}", json.replace("\"mode\":\"react\"", "\"mode\":\"react\",\"mode\":\"react\""),
+                json.replace("\"mode\":\"react\"", "\"mode\":\"team\""), json.replace("\"mode\"", "\"provider\":\"glm\",\"mode\""),
+                json.replace("Correct the Java source behavior.", "@image:D:/private.png"),
+                json.replace("Correct the Java source behavior.", "@clipboard"),
+                json.replace("Correct the Java source behavior.", "记住复用已登录 Chrome"),
+                json.replace("\"maxLlmCalls\":8", "\"maxLlmCalls\":0"),
+                json.replace("Example.java", "../Example.java")})
+            assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkAgentInput.readSolve(write(changed)));
+        Path malformed = temp.resolve("invalid.json"); Files.write(malformed, new byte[]{(byte)0xc3, 0x28});
+        assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkAgentInput.readSolve(malformed));
+        assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkAgentInput.readSolve(write(" ".repeat(1048577))));
+    }
+    @Test void solveSourceIdentityFallbackHasFailClosedComparisonBudget() throws Exception {
+        Path source = temp.resolve("identity-budget");
+        var base = PublicBenchmarkSolveToolPolicyTest.input(source);
+        var original = base.sourceManifest().get(0);
+        var files = new java.util.ArrayList<PublicBenchmarkAgentInput.SourceFile>(); files.add(original);
+        for (String name : java.util.List.of("Other.java", "Third.java")) {
+            String path = PublicBenchmarkSolveContract.SOURCE_ROOT + name;
+            Files.writeString(source.resolve(path), PublicBenchmarkSolveToolPolicyTest.ORIGINAL);
+            files.add(new PublicBenchmarkAgentInput.SourceFile(path, original.sha256(), original.bytes()));
+        }
+        var two = PublicBenchmarkSolveToolPolicyTest.manifest(base, files.subList(0, 2));
+        two.verifySources(source, 1, PublicBenchmarkAgentInput.MAX_SOURCE_VERIFICATION_MILLIS);
+        var three = PublicBenchmarkSolveToolPolicyTest.manifest(base, files);
+        assertThrows(IllegalArgumentException.class, () -> three.verifySources(source, 1,
+                PublicBenchmarkAgentInput.MAX_SOURCE_VERIFICATION_MILLIS));
+        assertThrows(IllegalArgumentException.class, () -> three.verifySources(source,
+                PublicBenchmarkAgentInput.MAX_SOURCE_IDENTITY_COMPARISONS + 1, 60000));
+        assertThrows(IllegalArgumentException.class, () -> three.verifySources(source, 1,
+                PublicBenchmarkAgentInput.MAX_SOURCE_VERIFICATION_MILLIS + 1));
+    }
+    @Test void solveManifestDetectsTamperingAndDuplicateIdentities() throws Exception {
+        Path source = temp.resolve("source"); var input = PublicBenchmarkSolveToolPolicyTest.input(source);
+        input.verifySources(source);
+        Files.writeString(source.resolve(PublicBenchmarkSolveToolPolicyTest.SOURCE), "changed");
+        assertThrows(IllegalArgumentException.class, () -> input.verifySources(source));
+        String json = input.toJson();
+        String entry = PublicBenchmarkSolveToolPolicyTest.JSON.writeValueAsString(input.sourceManifest().get(0));
+        assertThrows(IllegalArgumentException.class, () -> PublicBenchmarkAgentInput.readSolve(write(json.replace(entry, entry + "," + entry))));
+    }
+
     @Test
     void parsesExactSecretFreeContract() throws Exception {
         PublicBenchmarkAgentInput input = PublicBenchmarkAgentInput.read(write(valid("plan")));

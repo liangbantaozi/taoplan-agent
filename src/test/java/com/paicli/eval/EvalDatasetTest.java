@@ -30,9 +30,9 @@ class EvalDatasetTest {
         var all = java.util.stream.Stream.concat(CASES.stream(), EvalTrialRunnerTest.STAGE3C_CASES.stream()).toList();
         Set<String> ids = all.stream().map(name -> {
             try {
-                EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/cases/" + name + ".json"));
+                EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/suites/coding/cases/" + name + ".json"));
                 assertTrue(Files.isDirectory(ROOT.resolve(evalCase.fixture())));
-                if (evalCase.grader().startsWith("evaluation/graders/")) {
+                if (evalCase.grader().startsWith("evaluation/suites/coding/graders/")) {
                     assertTrue(Files.isRegularFile(ROOT.resolve(evalCase.grader())));
                 }
                 return evalCase.taskId();
@@ -43,9 +43,24 @@ class EvalDatasetTest {
         assertEquals(30, ids.size());
         assertEquals(Set.copyOf(all), ids);
         int applicable = 0;
-        for (String name : all) applicable += EvalCase.read(ROOT.resolve("evaluation/cases/" + name + ".json")).modes().size();
+        for (String name : all) applicable += EvalCase.read(ROOT.resolve("evaluation/suites/coding/cases/" + name + ".json")).modes().size();
         assertEquals(71, applicable);
         assertEquals(19, all.size() * 3 - applicable);
+    }
+
+    @Test
+    void acceptsValidSuiteFixtureAndGraderPaths() {
+        EvalCase codingCase = new EvalCase("ok-coding", "2.0",
+                "evaluation/suites/coding/fixtures/tiny-java", "x", List.of("src/Main.java"), List.of(),
+                "evaluation/suites/coding/graders/tiny-java/AdderHiddenTest.java", "none", "ok-coding");
+        assertEquals("evaluation/suites/coding/fixtures/tiny-java", codingCase.fixture());
+        assertEquals("evaluation/suites/coding/graders/tiny-java/AdderHiddenTest.java", codingCase.grader());
+
+        EvalCase prReviewCase = new EvalCase("ok-pr-review", "2.0",
+                "evaluation/suites/pr-review/fixtures/sample-pr", "x", List.of(), List.of(),
+                "evaluation/suites/pr-review/graders/ReviewGrader.java", "none", "ok-pr-review");
+        assertEquals("evaluation/suites/pr-review/fixtures/sample-pr", prReviewCase.fixture());
+        assertEquals("evaluation/suites/pr-review/graders/ReviewGrader.java", prReviewCase.grader());
     }
 
     @Test
@@ -53,10 +68,28 @@ class EvalDatasetTest {
         assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
                 "../fixture", "x", List.of(), List.of(), "", "none", "bad"));
         assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
-                "evaluation/fixtures/tiny-java", "x", List.of("../escape"), List.of(),
+                "evaluation/fixtures/tiny-java", "x", List.of(), List.of(),
                 "", "none", "bad"));
         assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
-                "evaluation/fixtures/tiny-java", "x", List.of(), List.of(),
+                "evaluation/suites/coding/fixtures/tiny-java", "x", List.of(), List.of(),
+                "evaluation/graders/tiny-java/AdderHiddenTest.java", "none", "bad"));
+        assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
+                "evaluation/suites/Bad_Suite/fixtures/tiny-java", "x", List.of(), List.of(),
+                "", "none", "bad"));
+        assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
+                "evaluation/suites/coding/fixtures/tiny-java/../escape", "x", List.of(), List.of(),
+                "", "none", "bad"));
+        assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
+                "evaluation/suites/coding/fixtures/./tiny-java", "x", List.of(), List.of(),
+                "", "none", "bad"));
+        assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
+                "evaluation/suites/coding/fixtures/tiny-java", "x", List.of("../escape"), List.of(),
+                "", "none", "bad"));
+        assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
+                "evaluation/suites/coding/fixtures/tiny-java", "x", List.of(), List.of(),
                 "../Hidden.java", "none", "bad"));
+        assertThrows(IllegalArgumentException.class, () -> new EvalCase("bad", "2.0",
+                "evaluation/suites/coding/fixtures/tiny-java", "x", List.of(), List.of(),
+                "evaluation/suites/coding/graders/tiny-java/NotJava.txt", "none", "bad"));
     }
 }

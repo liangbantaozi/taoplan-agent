@@ -158,7 +158,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 ### Chrome DevTools MCP
 
-- 默认 server：chrome-devtools，`npx -y chrome-devtools-mcp@latest --isolated=true`
+- 默认 server：chrome-devtools，`npx -y chrome-devtools-mcp@0.23.0 --isolated=true`
 - `/browser connect`：切到 --autoConnect 复用登录态 Chrome
 - `/browser connect <port>`：旧式 CDP 端口路径
 - `/browser disconnect`：切回 isolated

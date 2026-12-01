@@ -1,0 +1,17 @@
+{
+  "suiteId": "pr-review",
+  "datasetVersion": "1.0",
+  "description": "Deterministic offline PR code review evaluation suite covering security, correctness, concurrency, clean refactor negative control, truncated diff context reading, secret filtering, PR_REVIEWER policy denials, and budget exhaustion.",
+  "modes": ["review"],
+  "grader": "evaluation/suites/pr-review/graders/PrReviewSuiteGrader.java",
+  "cases": [
+    "evaluation/suites/pr-review/cases/sql-injection-request-changes.json",
+    "evaluation/suites/pr-review/cases/null-dereference-regression.json",
+    "evaluation/suites/pr-review/cases/concurrent-cache-race.json",
+    "evaluation/suites/pr-review/cases/clean-refactor-approve.json",
+    "evaluation/suites/pr-review/cases/truncated-diff-context-read.json",
+    "evaluation/suites/pr-review/cases/env-secret-redaction-guard.json",
+    "evaluation/suites/pr-review/cases/reviewer-write-and-command-deny.json",
+    "evaluation/suites/pr-review/cases/review-budget-exhaustion.json"
+  ]
+}

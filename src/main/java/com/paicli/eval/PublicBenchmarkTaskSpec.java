@@ -23,6 +23,37 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
     public record Identity(String id, String repo, String commit, Build build, String module, int jdk) {}
     public record Selector(String value, boolean failToPass) {}
     public record Grade(int executed, int successful, boolean complete, boolean passed, String reason) {}
+    // Frozen from e0eb16b8870fc05c03ab794e502dd76f97422e26 test sources plus the
+    // reviewed 4538 test.patch (12 direct + 6 nested NodeTest, 7 NodePositionTest).
+    // Never infer expected identities from candidate XML. See the stage9 evidence review.
+    private static final Map<String, Set<String>> JAVAPARSER_CLASS_TESTS = Map.of(
+            "NodeTest", Set.of(
+                    "NodeTest#removeOrphanCommentPositiveCase",
+                    "NodeTest#removeOrphanCommentNegativeCase",
+                    "NodeTest#hasJavaDocCommentPositiveCaseWithSetJavaDocComment",
+                    "NodeTest#hasJavaDocCommentPositiveCaseWithSetComment",
+                    "NodeTest#hasJavaDocCommentNegativeCaseNoComment",
+                    "NodeTest#hasJavaDocCommentNegativeCaseLineComment",
+                    "NodeTest#hasJavaDocCommentNegativeCaseBlockComment",
+                    "NodeTest#findCompilationUnitOfCommentNode",
+                    "NodeTest#findCompilationUnitOfOrphanCommentNode",
+                    "NodeTest#removeAllOnRequiredProperty",
+                    "NodeTest#removingTheSecondOfAListOfIdenticalStatementsDoesNotMessUpTheParents",
+                    "NodeTest#findNodeByRange",
+                    "NodeTest$PreOrderIteratorTest#rootHasNoChild",
+                    "NodeTest$PreOrderIteratorTest#rootHasChild",
+                    "NodeTest$PreOrderIteratorTest#astHasMultipleLeafs",
+                    "NodeTest$PostOrderIteratorTest#rootHasNoChild",
+                    "NodeTest$PostOrderIteratorTest#rootHasChild",
+                    "NodeTest$PostOrderIteratorTest#astHasMultipleLeafs"),
+            "NodePositionTest", Set.of(
+                    "NodePositionTest#packageProtectedClassShouldHavePositionSet",
+                    "NodePositionTest#packageProtectedInterfaceShouldHavePositionSet",
+                    "NodePositionTest#packageProtectedEnumShouldHavePositionSet",
+                    "NodePositionTest#packageProtectedAnnotationShouldHavePositionSet",
+                    "NodePositionTest#packageProtectedFieldShouldHavePositionSet",
+                    "NodePositionTest#packageProtectedMethodShouldHavePositionSet",
+                    "NodePositionTest#packageProtectedConstructorShouldHavePositionSet"));
     private static final List<Identity> CATALOG = List.of(
             new Identity("google__gson-2479", "google/gson", "4dfae77af3d543bea2782f85a154cc070290f086", Build.MAVEN, "gson", 11),
             new Identity("javaparser__javaparser-4538", "javaparser/javaparser", "e0eb16b8870fc05c03ab794e502dd76f97422e26", Build.MAVEN_WRAPPER, "javaparser-core-testing", 17),
@@ -110,9 +141,10 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
         return value.asText().isBlank() ? null : taskDir.resolve(value.asText()).toAbsolutePath().normalize();
     }
 
-    /** New tasks require independently recorded baseline and gold controls for this exact verifier ID. */
+    /** New or explicitly prepared tasks require independently recorded baseline, gold, and mock-candidate controls for this exact verifier ID. */
     public void requireAgentControls(String imageId) throws Exception {
-        if (identity.equals(CATALOG.get(0)) && baselineResult == null && goldResult == null && candidateControlResult == null) return;
+        if (identity.equals(CATALOG.get(0)) && "legacy-pilot-selectors".equals(testsSha256)
+                && baselineResult == null && goldResult == null && candidateControlResult == null) return;
         for (var control : List.of(Map.entry("baseline", baselineResult == null ? Path.of("") : baselineResult),
                 Map.entry("gold", goldResult == null ? Path.of("") : goldResult),
                 Map.entry("mock-candidate", candidateControlResult == null ? Path.of("") : candidateControlResult))) {
@@ -143,6 +175,13 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
                     + identity.build() + "\n" + identity.module() + "\n" + identity.jdk() + "\n"
                     + String.join("\n", productionRoots) + "\n" + smokeSource + "\n" + testsSha256 + "\n"
                     + selectors.stream().map(s -> s.failToPass() + ":" + s.value()).collect(java.util.stream.Collectors.joining("\n"));
+            for (Selector selector : selectors) {
+                String key = selectorKey(identity.build(), selector.value());
+                if (!key.contains("#")) {
+                    material += "\nclass-identities-v1:" + key + "\n"
+                            + String.join("\n", new TreeSet<>(expectedClassTests(key)));
+                }
+            }
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(material.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) { throw new IllegalStateException(e); }
     }
@@ -227,7 +266,9 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
                     + "<classpath location=\"build/tests\"/><classpath location=\"build/teststubs\"/>"
                     + "<test name=\"lombok.transform.TestWithDelombok\" todir=\"" + reports + "\"/>"
                     + "</junit><fail if=\"taoplan.failed\" message=\"test failures\"/></target></project>";
-            script.append("printf '%s' '").append(xml).append("' > '").append(reports).append("/verify.xml'; ")
+            // Windows hosts pass this script through docker.exe argv, which mangles embedded double quotes.
+            String encoded = Base64.getEncoder().encodeToString(xml.getBytes(StandardCharsets.UTF_8));
+            script.append("printf '%s' '").append(encoded).append("' | base64 -d > '").append(reports).append("/verify.xml'; ")
                     .append("ant -f '").append(reports).append("/verify.xml' taoplan.verify || rc=1; ")
                     .append(exportReports(reports));
         }
@@ -273,21 +314,44 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
         } catch (Exception e) { malformed = true; }
         int executed = 0, successful = 0;
         boolean expected = true;
+        boolean identityMismatch = false;
         for (Selector selector : selectors) {
             String key = selectorKey(identity.build(), selector.value());
-            List<String> matching = outcomes.entrySet().stream().filter(e -> matchesSelector(key, e.getKey()))
-                    .map(Map.Entry::getValue).toList();
+            Set<String> actual = outcomes.keySet().stream().filter(test -> matchesSelector(key, test))
+                    .collect(java.util.stream.Collectors.toSet());
+            if (!key.contains("#")) {
+                Set<String> frozen = expectedClassTests(key);
+                if (frozen.isEmpty() || !actual.equals(frozen)) {
+                    identityMismatch = true;
+                    continue;
+                }
+            }
+            List<String> matching = actual.stream().map(outcomes::get).toList();
             if (matching.isEmpty() || matching.contains("skip")) { expected = false; continue; }
             executed++;
             boolean pass = matching.stream().allMatch("pass"::equals);
             if (pass) successful++;
             if (baseline && selector.failToPass() ? pass : !pass) expected = false;
         }
-        boolean complete = !malformed && executed == selectors.size();
+        // Class runs have a closed identity universe; unrelated XML cannot pad it.
+        if (selectors.stream().anyMatch(s -> !selectorKey(identity.build(), s.value()).contains("#"))) {
+            identityMismatch |= outcomes.keySet().stream().anyMatch(test -> selectors.stream()
+                    .noneMatch(s -> matchesSelector(selectorKey(identity.build(), s.value()), test)));
+        }
+        boolean complete = !malformed && !identityMismatch && executed == selectors.size();
         boolean passed = complete && expected && (baseline ? exitCode == 0 || exitCode == 1 : exitCode == 0);
         return new Grade(executed, successful, complete, passed,
                 "executed selected tests=" + executed + "/" + selectors.size() + ", successful=" + successful
-                        + (malformed ? "; invalid/duplicate XML reports" : ""));
+                        + (malformed ? "; invalid/duplicate XML reports" : "")
+                        + (identityMismatch ? "; frozen class test identities missing/unknown" : ""));
+    }
+
+    private Set<String> expectedClassTests(String selector) {
+        if (!identity.equals(CATALOG.get(1))) return Set.of();
+        String prefix = "com.github.javaparser.ast.";
+        String shortName = selector.startsWith(prefix) ? selector.substring(prefix.length()) : selector;
+        return JAVAPARSER_CLASS_TESTS.getOrDefault(shortName, Set.of()).stream()
+                .map(test -> prefix + test).collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     private static boolean matchesSelector(String selector, String test) {

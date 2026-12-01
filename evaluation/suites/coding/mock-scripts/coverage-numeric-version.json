@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/NumericVersion.java",
+        "content": "package evalfixture;\n\npublic final class NumericVersion {\n    public static int compare(String left, String right) {\n        String[] a = left.split(\"\\\\.\");\n        String[] b = right.split(\"\\\\.\");\n        for (int index = 0; index < Math.max(a.length, b.length); index++) {\n            var x = index < a.length ? new java.math.BigInteger(a[index]) : java.math.BigInteger.ZERO;\n            var y = index < b.length ? new java.math.BigInteger(b[index]) : java.math.BigInteger.ZERO;\n            int result = x.compareTo(y);\n            if (result != 0) return result;\n        }\n        return 0;\n    }\n}\n"
+      }
+    }
+  ]
+]

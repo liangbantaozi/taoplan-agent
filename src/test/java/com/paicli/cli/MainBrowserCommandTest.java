@@ -54,7 +54,38 @@ class MainBrowserCommandTest {
         assertEquals(BrowserMode.SHARED, session.mode());
         assertEquals("autoConnect", session.browserUrl());
         assertEquals(0, connectivity.probeCount);
-        assertEquals(List.of("-y", "chrome-devtools-mcp@latest", "--autoConnect"), manager.lastArgs);
+        assertEquals(List.of("-y", "chrome-devtools-mcp@0.23.0", "--autoConnect"), manager.lastArgs);
+    }
+
+    @Test
+    void browserModeChangesPreserveCustomPackageAndOtherOptions(@TempDir Path tempDir) {
+        BrowserSession session = new BrowserSession();
+        TerminalHitlHandler handler = new TerminalHitlHandler(false);
+        HitlToolRegistry registry = new HitlToolRegistry(handler);
+        FakeMcpServerManager manager = new FakeMcpServerManager(registry, tempDir);
+        manager.server.config().setArgs(List.of("-y", "chrome-devtools-mcp@0.22.0",
+                "--headless=true", "--browserUrl", "http://127.0.0.1:9223",
+                "--no-isolated", "--no-auto-connect", "-u=http://127.0.0.1:9224",
+                "-w=ws://127.0.0.1:9222/devtools/browser/test", "--executable-path", "custom-chrome"));
+        BrowserConnectivityCheck connectivity = new BrowserConnectivityCheck() {
+            @Override
+            public ProbeResult probe(int port) {
+                return new ProbeResult(true, "http://127.0.0.1:" + port, "");
+            }
+        };
+
+        Main.pinLegacyChromeDevtoolsDefault(manager.server);
+        Main.handleBrowserCommand("connect 9222", session, connectivity, manager, registry, handler);
+
+        assertEquals(BrowserMode.SHARED, session.mode());
+        assertEquals(List.of("-y", "chrome-devtools-mcp@0.22.0", "--headless=true",
+                "--browser-url=http://127.0.0.1:9222"), manager.lastArgs);
+
+        Main.handleBrowserCommand("disconnect", session, connectivity, manager, registry, handler);
+
+        assertEquals(BrowserMode.ISOLATED, session.mode());
+        assertEquals(List.of("-y", "chrome-devtools-mcp@0.22.0", "--headless=true",
+                "--executable-path", "custom-chrome", "--isolated=true"), manager.lastArgs);
     }
 
     @Test
@@ -124,6 +155,7 @@ class MainBrowserCommandTest {
             config.setCommand("npx");
             config.setArgs(List.of("-y", "chrome-devtools-mcp@latest", "--isolated=true"));
             this.server = new McpServer("chrome-devtools", config);
+            Main.pinLegacyChromeDevtoolsDefault(server);
             this.server.status(McpServerStatus.READY);
         }
 

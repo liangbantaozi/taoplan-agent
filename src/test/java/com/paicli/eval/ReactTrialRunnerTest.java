@@ -22,7 +22,7 @@ class ReactTrialRunnerTest {
         for (String name : cases) {
             Path trial = ROOT.resolve("target/eval-stage-1b/" + name + "-" + UUID.randomUUID());
             EvalResult result = new ReactTrialRunner().run(
-                    EvalCase.read(ROOT.resolve("evaluation/cases/" + name + ".json")), ROOT, trial);
+                    EvalCase.read(ROOT.resolve("evaluation/suites/coding/cases/" + name + ".json")), ROOT, trial);
             assertEquals(EvalResult.RunStatus.COMPLETED, result.runStatus(), result.reason());
             assertEquals(EvalResult.EvalVerdict.PASS, result.evalVerdict(), result.reason());
             assertTrue(Files.isRegularFile(trial.resolve("results/trace.json")));
@@ -35,7 +35,7 @@ class ReactTrialRunnerTest {
 
     @Test
     void freshTrialsHaveIndependentTraceIdsAndHomes() throws Exception {
-        EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/cases/read-only-locate.json"));
+        EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/suites/coding/cases/read-only-locate.json"));
         Path first = ROOT.resolve("target/eval-stage-1b/isolation-a-" + UUID.randomUUID());
         Path second = ROOT.resolve("target/eval-stage-1b/isolation-b-" + UUID.randomUUID());
         new ReactTrialRunner().run(evalCase, ROOT, first);
@@ -80,7 +80,7 @@ class ReactTrialRunnerTest {
     void agentRuntimeFailureIsAStartedFailedTrialNotInfrastructureError() {
         Path trial = ROOT.resolve("target/eval-stage-1b/agent-error-" + UUID.randomUUID());
         EvalCase evalCase = new EvalCase("agent-error", "1.0",
-                "evaluation/fixtures/tiny-java", "trigger deterministic failure",
+                "evaluation/suites/coding/fixtures/tiny-java", "trigger deterministic failure",
                 List.of(), List.of(), "", "none", "agent-runtime-error");
         EvalResult result = new ReactTrialRunner().run(evalCase, ROOT, trial);
         assertEquals(EvalResult.RunStatus.ERROR, result.runStatus());

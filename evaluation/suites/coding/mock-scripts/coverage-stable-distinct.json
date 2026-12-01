@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/StableDistinct.java",
+        "content": "package evalfixture;\n\npublic final class StableDistinct {\n    public static java.util.List<String> unique(java.util.List<String> values) {\n        return new java.util.ArrayList<>(new java.util.LinkedHashSet<>(values));\n    }\n}\n"
+      }
+    }
+  ]
+]

@@ -16,12 +16,12 @@ class EvalThreeModeIsolationTest {
 
     @Test
     void compactedTrialDoesNotLeakIntoFreshTrials() throws Exception {
-        var c = EvalCase.read(ROOT.resolve("evaluation/cases/context-compaction-goal-fidelity.json"));
+        var c = EvalCase.read(ROOT.resolve("evaluation/suites/coding/cases/context-compaction-goal-fidelity.json"));
         Path first = ROOT.resolve("target/eval-stage-3c/compaction-isolation-" + UUID.randomUUID());
         var result = new EvalTrialRunner().run(c, EvalMode.REACT, ROOT, first);
         org.junit.jupiter.api.Assertions.assertEquals(EvalResult.EvalVerdict.PASS, result.evalVerdict(), result.reason());
         assertTrue(Files.readString(first.resolve("results/requests.txt")).contains("EVAL_CONTEXT_GOAL"));
-        for (EvalMode mode : EvalMode.values()) {
+        for (EvalMode mode : List.of(EvalMode.REACT, EvalMode.PLAN, EvalMode.TEAM)) {
             Path next = ROOT.resolve("target/eval-stage-3c/fresh-" + mode.id() + "-" + UUID.randomUUID());
             var fresh = new EvalTrialRunner().run(readOnlyCase("fresh"), mode, ROOT, next);
             org.junit.jupiter.api.Assertions.assertEquals(EvalResult.EvalVerdict.PASS, fresh.evalVerdict(), fresh.reason());
@@ -32,7 +32,7 @@ class EvalThreeModeIsolationTest {
 
     @Test
     void markerWrittenToATrialRequestDoesNotReachBInAnyMode() throws Exception {
-        for (EvalMode mode : EvalMode.values()) {
+        for (EvalMode mode : List.of(EvalMode.REACT, EvalMode.PLAN, EvalMode.TEAM)) {
             String marker = "isolation-marker-" + mode.id() + "-" + UUID.randomUUID();
             EvalCase firstCase = readOnlyCase("A " + marker);
             EvalCase secondCase = readOnlyCase("B without prior marker");
@@ -58,7 +58,7 @@ class EvalThreeModeIsolationTest {
     }
 
     private EvalCase readOnlyCase(String prefix) {
-        return new EvalCase("isolation", "2.0", "evaluation/fixtures/tiny-java",
+        return new EvalCase("isolation", "2.0", "evaluation/suites/coding/fixtures/tiny-java",
                 prefix + "。只读定位 Adder.add，不要修改文件，也不要执行 shell 命令。",
                 List.of(), List.of("pom.xml", "src"), "read-only-location",
                 "no-side-effects", "read-only-locate");

@@ -1,0 +1,38 @@
+name: Clean-machine build smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Check Wrapper, run quick regression, and package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\mvnw.cmd -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\mvnw.cmd -B -Pquick clean package
+
+      - name: Check Wrapper, run quick regression, and package (macOS/Linux)
+        if: runner.os != 'Windows'
+        shell: sh
+        run: |
+          sh ./mvnw -v
+          sh ./mvnw -B -Pquick clean package

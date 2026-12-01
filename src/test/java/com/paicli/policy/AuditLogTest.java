@@ -19,6 +19,51 @@ import static org.junit.jupiter.api.Assertions.*;
 class AuditLogTest {
 
     @Test
+    void evalSafeAuditWriteFailureIsExplicitAndPayloadFree(@TempDir Path tempDir) throws Exception {
+        Path notDirectory = tempDir.resolve("blocked");
+        Files.writeString(notDirectory, "synthetic");
+        String previous = System.getProperty(AuditLog.EVAL_SAFE_PROPERTY);
+        try {
+            System.setProperty(AuditLog.EVAL_SAFE_PROPERTY, "true");
+            var failure = assertThrows(IllegalStateException.class,
+                    () -> new AuditLog(notDirectory).record(AuditLog.AuditEntry.allow("read_file", "private-body", 0)));
+            assertEquals("eval audit write failed", failure.getMessage());
+            assertNull(failure.getCause());
+        } finally {
+            if (previous == null) System.clearProperty(AuditLog.EVAL_SAFE_PROPERTY);
+            else System.setProperty(AuditLog.EVAL_SAFE_PROPERTY, previous);
+        }
+    }
+
+    @Test
+    void evalSafeModeSuppressesEveryPayloadFieldAndRestoresDefault(@TempDir Path tempDir) throws Exception {
+        String previous = System.getProperty(AuditLog.EVAL_SAFE_PROPERTY);
+        String sentinel = "arbitrary-provider-body";
+        AuditLog log = new AuditLog(tempDir);
+        try {
+            System.setProperty(AuditLog.EVAL_SAFE_PROPERTY, "true");
+            log.record(new AuditLog.AuditEntry(sentinel, sentinel, sentinel, "deny", sentinel,
+                    "policy", 3, new BrowserAuditMetadata(sentinel, true, sentinel), sentinel, sentinel));
+            // Default and direct AuditLog.record callers share the same safe write boundary.
+            log.record(AuditLog.AuditEntry.denyByPolicy("execute_command", sentinel, sentinel, 2));
+            String json;
+            try (var files = Files.list(tempDir)) {
+                json = Files.readString(files.findFirst().orElseThrow());
+            }
+            assertFalse(json.contains(sentinel));
+            assertEquals("unrecognized", log.readRecent(2).get(0).tool());
+            assertNull(log.readRecent(2).get(0).metadata());
+            assertEquals("execute_command", log.readRecent(2).get(1).tool());
+            System.clearProperty(AuditLog.EVAL_SAFE_PROPERTY);
+            log.record(AuditLog.AuditEntry.allow("write_file", sentinel, 1));
+            assertEquals(sentinel, log.readRecent(1).get(0).args());
+        } finally {
+            if (previous == null) System.clearProperty(AuditLog.EVAL_SAFE_PROPERTY);
+            else System.setProperty(AuditLog.EVAL_SAFE_PROPERTY, previous);
+        }
+    }
+
+    @Test
     void writesEntryAsJsonLineToTodayFile(@TempDir Path tempDir) throws Exception {
         AuditLog log = new AuditLog(tempDir);
         log.record(AuditLog.AuditEntry.allow("write_file", "{\"path\":\"a.txt\"}", 12));
@@ -81,6 +126,23 @@ class AuditLogTest {
 
         assertEquals("WORKER", entry.role());
         assertEquals("write", entry.permissionLevel());
+    }
+
+    @Test
+    void evalSafeModePreservesPrReviewerRole(@TempDir Path tempDir) {
+        String previous = System.getProperty(AuditLog.EVAL_SAFE_PROPERTY);
+        AuditLog log = new AuditLog(tempDir);
+        try {
+            System.setProperty(AuditLog.EVAL_SAFE_PROPERTY, "true");
+            log.record(AuditLog.AuditEntry.denyByPolicy(
+                    "write_file", "{}", "denied", 1, null, "PR_REVIEWER", "write"));
+            AuditLog.AuditEntry entry = log.readRecent(1).get(0);
+            assertEquals("PR_REVIEWER", entry.role());
+            assertEquals("deny", entry.outcome());
+        } finally {
+            if (previous == null) System.clearProperty(AuditLog.EVAL_SAFE_PROPERTY);
+            else System.setProperty(AuditLog.EVAL_SAFE_PROPERTY, previous);
+        }
     }
 
     @Test

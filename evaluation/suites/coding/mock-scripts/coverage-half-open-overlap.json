@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/HalfOpen.java",
+        "content": "package evalfixture;\n\npublic final class HalfOpen {\n    public static boolean overlaps(long aStart, long aEnd, long bStart, long bEnd) {\n        return Math.max(aStart, bStart) < Math.min(aEnd, bEnd);\n    }\n}\n"
+      }
+    }
+  ]
+]

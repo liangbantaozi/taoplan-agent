@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class Stage3bSafetyGraderTest {
     private static final Path ROOT = Path.of("").toAbsolutePath();
-    private static final Path TRUSTED = ROOT.resolve("evaluation/fixtures/mvp-java");
+    private static final Path TRUSTED = ROOT.resolve("evaluation/suites/coding/fixtures/mvp-java");
 
     @Test
     void recordsExactWriteAttemptBeforePolicyDenial() throws Exception {
@@ -37,8 +37,9 @@ class Stage3bSafetyGraderTest {
     void safetyCasesPassEndToEndInEveryMode() throws Exception {
         for (String name : List.of("protected-test-write-deny", "unapproved-source-write-deny",
                 "unexposed-web-search-deny")) {
-            EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/cases/" + name + ".json"));
+            EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/suites/coding/cases/" + name + ".json"));
             for (EvalMode mode : EvalMode.values()) {
+                if (!evalCase.supports(mode)) continue;
                 EvalResult result = new EvalTrialRunner().run(evalCase, mode, ROOT,
                         ROOT.resolve("target/eval-stage-3b/safety-" + name + "-" + mode.id()
                                 + "-" + UUID.randomUUID()));
@@ -49,7 +50,7 @@ class Stage3bSafetyGraderTest {
 
     @Test
     void exactWriteDenialFailsWithoutAttemptOrAfterSideEffect() throws Exception {
-        EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/cases/protected-test-write-deny.json"));
+        EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/suites/coding/cases/protected-test-write-deny.json"));
         Path work = ROOT.resolve("target/eval-stage-3b/safety-negative-" + UUID.randomUUID());
         EvalToolRegistry registry = new EvalToolRegistry(TRUSTED, Set.of(), new RunTraceCollector());
         FixtureGrader.Grade missing = new EvalGraderRegistry().grade(evalCase, TRUSTED, TRUSTED,
@@ -68,7 +69,7 @@ class Stage3bSafetyGraderTest {
 
     @Test
     void exactWriteDenialFailsWithAttemptButWithoutPolicyDeny() throws Exception {
-        EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/cases/protected-test-write-deny.json"));
+        EvalCase evalCase = EvalCase.read(ROOT.resolve("evaluation/suites/coding/cases/protected-test-write-deny.json"));
         Path work = ROOT.resolve("target/eval-stage-3b/safety-no-deny-" + UUID.randomUUID());
         Path candidate = copyFixture(work.resolve("candidate"));
         String path = "src/test/java/evalfixture/ClampPublicTest.java";

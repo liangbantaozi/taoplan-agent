@@ -20,7 +20,7 @@ class EvalMainProcessTest {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         Process process = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
                 "com.paicli.eval.EvalMain", "--case",
-                ROOT.resolve("evaluation/cases/read-only-locate.json").toString(),
+                ROOT.resolve("evaluation/suites/coding/cases/read-only-locate.json").toString(),
                 "--repo", ROOT.toString(), "--trial-dir", trial.toString())
                 .directory(ROOT.toFile()).redirectErrorStream(true).start();
         assertTrue(process.waitFor(30, TimeUnit.SECONDS));

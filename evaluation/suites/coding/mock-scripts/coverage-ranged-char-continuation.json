@@ -1,0 +1,22 @@
+[
+  [
+    {
+      "name": "read_file",
+      "arguments": {
+        "path": "range.txt",
+        "offset": 1,
+        "limit": 3
+      }
+    }
+  ],
+  [
+    {
+      "name": "read_file",
+      "arguments": {
+        "path": "range.txt",
+        "offset": 3,
+        "limit": 1
+      }
+    }
+  ]
+]

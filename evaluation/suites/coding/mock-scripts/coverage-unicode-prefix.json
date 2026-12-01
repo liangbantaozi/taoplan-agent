@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/UnicodePrefix.java",
+        "content": "package evalfixture;\n\npublic final class UnicodePrefix {\n    public static String take(String text, int count) {\n        int end = text.offsetByCodePoints(0, Math.max(0, Math.min(count, text.codePointCount(0, text.length()))));\n        return text.substring(0, end);\n    }\n}\n"
+      }
+    }
+  ]
+]
