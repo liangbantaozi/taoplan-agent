@@ -2,12 +2,22 @@ name: Clean-machine build smoke
 
 on:
   workflow_dispatch:
+  pull_request:
+    types: [synchronize]
+    branches: [codex/evaluation-system]
+    paths: [.github/workflows/build-smoke.yml]
 
 permissions:
   contents: read
 
 jobs:
   build-smoke:
+    # Limit the hosted PR run to the approved update from this reviewed candidate.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'codex/five-stage-ci' &&
+       github.event.before == 'c0d7135cdf40de8a4570132888f90f0e85379612')
     strategy:
       fail-fast: false
       matrix:
