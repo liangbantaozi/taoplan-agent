@@ -193,6 +193,43 @@ class PublicBenchmarkTaskSpecTest {
         assertThrows(IllegalArgumentException.class, () -> spec.requireAgentControls(imageId));
     }
 
+    @Test void preparedGsonTaskRequiresAllThreeControlsWhileUnpreparedPilotKeepsLegacyFallback() throws Exception {
+        String imageId = "sha256:" + "9".repeat(64);
+        Path legacyDir = Files.createDirectory(temp.resolve("gson-legacy"));
+        writeIdentity(legacyDir, PublicBenchmarkTaskSpec.catalog().get(0));
+        PublicBenchmarkTaskSpec legacySpec = PublicBenchmarkTaskSpec.load(legacyDir);
+        assertEquals("legacy-pilot-selectors", legacySpec.testsSha256());
+        assertDoesNotThrow(() -> legacySpec.requireAgentControls(imageId));
+
+        Path preparedGsonDir = Files.createDirectories(temp.resolve("gson-prepared"));
+        writeIdentity(preparedGsonDir, PublicBenchmarkTaskSpec.catalog().get(0));
+        byte[] gsonTests = JSON.writeValueAsBytes(Map.of(
+                "FAIL_TO_PASS", List.of(
+                        "com.google.gson.GsonBuilderTest#testRegisterTypeAdapterForObjectAndJsonElements",
+                        "com.google.gson.GsonBuilderTest#testRegisterTypeHierarchyAdapterJsonElements"),
+                "PASS_TO_PASS", List.of(
+                        "com.google.gson.GsonBuilderTest#testModificationAfterCreate")));
+        Files.write(preparedGsonDir.resolve("tests.json"), gsonTests);
+        var prep = new LinkedHashMap<String, Object>();
+        prep.put("schemaVersion", "public-task-preparation-v1");
+        prep.put("instanceId", "google__gson-2479");
+        prep.put("repo", "google/gson");
+        prep.put("baseCommit", "4dfae77af3d543bea2782f85a154cc070290f086");
+        prep.put("disposition", "accepted-offline-mock");
+        prep.put("productionRoots", List.of("gson/src/main/java/"));
+        prep.put("smokeSource", "gson/src/main/java/com/google/gson/GsonBuilder.java");
+        prep.put("testsSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(gsonTests)));
+        prep.put("baselineResult", "");
+        prep.put("goldResult", "");
+        prep.put("candidateControlResult", "");
+        JSON.writeValue(preparedGsonDir.resolve(PublicBenchmarkTaskSpec.PREPARATION_FILE).toFile(), prep);
+
+        PublicBenchmarkTaskSpec unboundGson = PublicBenchmarkTaskSpec.load(preparedGsonDir);
+        assertNotEquals("legacy-pilot-selectors", unboundGson.testsSha256());
+        assertThrows(IllegalArgumentException.class, () -> unboundGson.requireAgentControls(imageId),
+                "Prepared Gson task copy with unbound empty controls must fail closed");
+    }
+
     static PublicBenchmarkTaskSpec synthetic(PublicBenchmarkTaskSpec.Identity id, String fail, String pass) {
         return new PublicBenchmarkTaskSpec(id, List.of("src/main/java/"), "src/main/java/Fixture.java",
                 List.of(new PublicBenchmarkTaskSpec.Selector(fail, true), new PublicBenchmarkTaskSpec.Selector(pass, false)),

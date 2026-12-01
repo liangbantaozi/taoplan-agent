@@ -141,9 +141,10 @@ public record PublicBenchmarkTaskSpec(Identity identity, List<String> production
         return value.asText().isBlank() ? null : taskDir.resolve(value.asText()).toAbsolutePath().normalize();
     }
 
-    /** New tasks require independently recorded baseline and gold controls for this exact verifier ID. */
+    /** New or explicitly prepared tasks require independently recorded baseline, gold, and mock-candidate controls for this exact verifier ID. */
     public void requireAgentControls(String imageId) throws Exception {
-        if (identity.equals(CATALOG.get(0)) && baselineResult == null && goldResult == null && candidateControlResult == null) return;
+        if (identity.equals(CATALOG.get(0)) && "legacy-pilot-selectors".equals(testsSha256)
+                && baselineResult == null && goldResult == null && candidateControlResult == null) return;
         for (var control : List.of(Map.entry("baseline", baselineResult == null ? Path.of("") : baselineResult),
                 Map.entry("gold", goldResult == null ? Path.of("") : goldResult),
                 Map.entry("mock-candidate", candidateControlResult == null ? Path.of("") : candidateControlResult))) {
