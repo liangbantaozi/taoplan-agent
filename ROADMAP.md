@@ -48,6 +48,13 @@ exception and JavaParser fresh controls do not refresh its historical Agent/mock
 evaluation/build/Docker/live run was added. Later live repetition/solutions require specific
 provider, scale, egress and spending authorization.
 
+SDD 005 (2026-11-30) closes the Gson offline control-binding gap in a separate D-drive task copy
+(`stage1l-gson-controls-20261130/task`, spec `3e2db146…`, host JAR `e0d817aa…`, pinned verifier
+`sha256:9de316ef…`) while preserving the untouched legacy `pilot` directory for backward-compatible
+tests. Independent `baseline` (1 pass / 2 expected F2P failures), `gold` (3/3 pass), and Java-only
+`mock-candidate` (3/3 pass) controls all completed with fresh XML verification and 3 stopped/retained
+containers (`Running=false`, `network=none`, zero provider calls). Provenance and non-score limits remain unchanged.
+
 ### Next work and gates (remaining after offline 1L/R1)
 
 Stage 8 (2026-10-06) completed task-specific Agent timeout configuration and one final regression

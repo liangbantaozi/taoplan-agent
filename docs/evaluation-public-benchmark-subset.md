@@ -1151,3 +1151,32 @@ Complete hidden history/cache/layer and general sandbox evidence remains outside
 The 289 original checks retain two exact-byte differences; two separate line-ending equivalence
 checks explain them. All 216 observed inputs were unchanged before authorized root progress maintenance.
 No tests were run for this documentation-only stage. No public capability or cost conclusion follows.
+
+## SDD 005 Gson fresh three-control binding (2026-11-30)
+
+Evidence root: `<local-evidence-root>/stage1l-gson-controls-20261130` (`independent-control-audit.json`
+`d0468821433958350215162c8a6bdc0041a0e9a2f05b941bda73d480338fa39b`).
+
+`PublicBenchmarkTaskSpec.requireAgentControls` now limits the Gson legacy bypass strictly to the
+unprepared `pilot()` fallback (`testsSha256 = "legacy-pilot-selectors"`), so any prepared Gson copy
+carrying `public-task-preparation.json` fails closed until all three controls are bound. Offline
+regression across all 16 `PublicBenchmark*Test` classes accounted for 196 tests (188 passed, 8 skipped:
+6 default Docker cases and 2 Windows symbolic-link permission cases, 0 failures or errors). The packaged host JAR is `e0d817aab6581f0f2f054ceb60fcc20ece88079ce270ab614756bdbcff0b30ea`.
+
+In the separate task copy `stage1l-gson-controls-20261130/task` (the original `pilot` directory is
+untouched), `public-task-preparation.json` pins `productionRoots: ["gson/src/main/java/"]`,
+`smokeSource: "gson/src/main/java/com/google/gson/GsonBuilder.java"`, `testsSha256`
+`9f8877f8591de0828f1501d82075166daad0832ba81d6a86d172287b895fcc2d`, and `specFingerprint`
+`3e2db14685573dd36ad6538fdb5900c52fa2cce7397a222469afaabb2439beda`. Against the inspected local
+verifier `sha256:9de316ef641840a14543303d099f31f4e5be9d46aa774dc2f0c67aebf6bfa815` (`--pull=never`,
+`--network none`, zero provider calls):
+
+| Control mode | Trial ID | Outcome | Decoded JUnit XML identities (3 methods) | Container (`Running=false`, retained) |
+| --- | --- | --- | --- | --- |
+| `baseline` | `google__gson-2479-baseline-20261130-115212-610` | `completed / pass` | `testModificationAfterCreate` pass; 2 F2P methods fail as expected | `taoplan-public-verifier-dd91d690b4c140b693a3a06a3950514f` |
+| `gold` | `google__gson-2479-gold-20261130-115332-810` | `completed / pass` | 3/3 methods pass | `taoplan-public-verifier-f59de8e551e54e439df480dc602f9110` |
+| `mock-candidate` | `google__gson-2479-mock-candidate-20261130-115554-852` | `completed / pass` | 3/3 methods pass (Java-only `GsonBuilder.java` subset `986950ea…`; full `gold.patch` with `UserGuide.md` was rejected pre-container with 0 containers started) | `taoplan-public-verifier-d609a1b7513b469eabbaf6a2d3904476` |
+
+After binding the three result paths, production `PublicBenchmarkTaskSpec.load(...).requireAgentControls(...)`
+accepted the prepared Gson task copy. Historical Agent images, mock cohorts, provenance gaps and
+`scoreEligible=false` boundaries remain unchanged.
