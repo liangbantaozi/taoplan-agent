@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class ReviewDiffCollectorTest {
 
@@ -200,7 +201,7 @@ class ReviewDiffCollectorTest {
 
     @Test
     void collectsCurrentRepositoryWorkingTreeWithoutInvalidPathCrash() throws Exception {
-        Path realRepo = Path.of("").toAbsolutePath();
+        Path realRepo = currentTestRepository();
         ReviewDiffCollector collector = new ReviewDiffCollector(realRepo);
         ReviewDiffBundle bundle = collector.collect(ReviewOptions.workingTree(""));
         assertNotNull(bundle);
@@ -320,13 +321,31 @@ class ReviewDiffCollectorTest {
 
     @Test
     void collectsKnownChangesBetweenExistingRepositoryCommits() throws Exception {
-        Path repo = Path.of(System.getProperty("taoplan.review.test.repo", "")).toAbsolutePath();
+        Path repo = currentTestRepository();
+        if (System.getProperty("taoplan.review.test.repo") == null) {
+            for (String revision : List.of("026eb3c", "1abc686", "d7d9ef9")) {
+                Process probe = new ProcessBuilder("git", "rev-parse", "--verify", "--quiet", revision + "^{commit}")
+                        .directory(repo.toFile()).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+                int exit = probe.waitFor();
+                assumeTrue(exit != 1, "Git checkout does not include historical revision " + revision);
+                assertEquals(0, exit, "Could not inspect checkout history");
+            }
+        }
         assertExistingChange(repo, "026eb3c", "docs/evaluation-delivery-status.md", "首版交付状态");
         assertExistingChange(repo, "1abc686", ".github/workflows/evaluation-deterministic.yml", "evaluation");
         String migration = gitOutput(repo, "diff", "--name-status", "--find-renames", "1abc686...d7d9ef9", "--");
         assertTrue(migration.contains("evaluation/cases/normalize-null-fix.json\tevaluation/suites/coding/cases/normalize-null-fix.json"));
         ReviewDiffBundle bundle = new ReviewDiffCollector(repo).collect(ReviewOptions.baseRef("1abc686", "d7d9ef9", ""));
         assertTrue(bundle.changedFiles().contains("evaluation/suites/coding/cases/normalize-null-fix.json"));
+    }
+
+    private static Path currentTestRepository() {
+        String explicitRepo = System.getProperty("taoplan.review.test.repo");
+        Path repo = Path.of(explicitRepo == null ? "" : explicitRepo).toAbsolutePath();
+        if (explicitRepo == null) {
+            assumeTrue(Files.exists(repo.resolve(".git")), "Source snapshot has no Git checkout metadata");
+        }
+        return repo;
     }
 
     private static ReviewDiffBundle collectPatch(Path repo, String patch, int budget) throws IOException {

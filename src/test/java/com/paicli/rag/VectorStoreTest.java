@@ -3,6 +3,7 @@ package com.paicli.rag;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -12,19 +13,28 @@ import static org.junit.jupiter.api.Assertions.*;
 class VectorStoreTest {
 
     private VectorStore store;
+    private String previousRagDir;
     private static final String TEST_PROJECT = "/tmp/test-project";
 
     @BeforeEach
-    void setUp() throws Exception {
-        System.setProperty("paicli.rag.dir", "/tmp/paicli-test-rag");
+    void setUp(@TempDir Path tempDir) throws Exception {
+        previousRagDir = System.setProperty("paicli.rag.dir", tempDir.toString());
         store = new VectorStore(TEST_PROJECT);
         store.clearProject();
     }
 
     @AfterEach
     void tearDown() throws Exception {
-        if (store != null) {
-            store.close();
+        try {
+            if (store != null) {
+                store.close();
+            }
+        } finally {
+            if (previousRagDir == null) {
+                System.clearProperty("paicli.rag.dir");
+            } else {
+                System.setProperty("paicli.rag.dir", previousRagDir);
+            }
         }
     }
 
