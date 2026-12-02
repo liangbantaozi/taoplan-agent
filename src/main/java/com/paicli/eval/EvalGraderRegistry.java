@@ -22,6 +22,13 @@ public final class EvalGraderRegistry {
             return gradePrReviewSuite(evalCase, trusted, candidate, repositoryRoot, compilerOutput,
                     trialRoot, status);
         }
+        if ("coverage-runtime".equals(id)) {
+            FixtureGrader.Grade unchanged = fixtureGrader.gradeReadOnly(trusted, candidate);
+            if (!unchanged.passed()) return unchanged;
+            String error = CoverageRuntimeGrader.verify(evalCase.taskId(), status, trace, registry, budget, ledger);
+            return error == null ? FixtureGrader.Grade.pass("Runtime evidence verified", unchanged.changedPaths())
+                    : FixtureGrader.Grade.fail(error, unchanged.changedPaths());
+        }
         if (!isStage3c(id)) return grade(evalCase, trusted, candidate, repositoryRoot,
                 compilerOutput, trace, answer, registry, budget, trialRoot);
         FixtureGrader.Grade unchanged = fixtureGrader.gradeReadOnly(trusted, candidate);

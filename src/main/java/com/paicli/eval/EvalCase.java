@@ -39,7 +39,7 @@ public record EvalCase(
             "team-review-retry-exhausted",
             "plan-planner-budget-exhaustion",
             "team-worker-budget-exhaustion",
-            "team-review-retry-budget-exhaustion");
+            "team-review-retry-budget-exhaustion", "coverage-runtime");
 
     public EvalCase {
         allowedChanges = List.copyOf(allowedChanges == null ? List.of() : allowedChanges);

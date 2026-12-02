@@ -208,7 +208,7 @@ public final class EvalTrialRunner {
                     backend == EvalBackend.LIVE ? EvalToolPolicy.READ_ONLY_LIVE : EvalToolPolicy.MOCK_CASE,
                     backend == EvalBackend.MOCK ? evalCase.mockScenario() : "");
             LlmClient llm = backend == EvalBackend.MOCK
-                    ? new ScriptedEvalLlm(evalCase.mockScenario(), budget, ledger)
+                    ? ScriptedEvalLlm.forCase(evalCase, repositoryRoot, budget, ledger)
                     : new BudgetedEvalLlm(EvalLiveClientFactory.create(provider, model, baseUrl), budget, ledger);
             if (backend == EvalBackend.MOCK) registry.configureScenario(evalCase.mockScenario());
             String answer = "";

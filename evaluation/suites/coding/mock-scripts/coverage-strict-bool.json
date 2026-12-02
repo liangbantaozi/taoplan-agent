@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/StrictBoolean.java",
+        "content": "package evalfixture;\n\npublic final class StrictBoolean {\n    public static boolean parse(String text) {\n        String value = text.strip();\n        if (value.equalsIgnoreCase(\"true\")) return true;\n        if (value.equalsIgnoreCase(\"false\")) return false;\n        throw new IllegalArgumentException(\"invalid boolean\");\n    }\n}\n"
+      }
+    }
+  ]
+]

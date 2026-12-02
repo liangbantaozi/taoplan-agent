@@ -17,6 +17,39 @@ from collections import Counter
 SECRET = re.compile(r"(?i)(api[_-]?key|token|secret|password)(\s*[:=]\s*)([^\s,;]+)")
 BEARER = re.compile(r"(?i)bearer\s+[a-z0-9._~+/-]+=*")
 LIVE_LOGBACK_CONFIG = '<configuration><root level="OFF"/></configuration>\n'
+CODING_MANIFEST = pathlib.Path("evaluation/suites/coding/manifest.json")
+CODING_MODES = ["react", "plan", "team"]
+
+
+def load_coding_manifest(repo):
+    manifest = json.loads((repo / CODING_MANIFEST).read_text(encoding="utf-8"))
+    if (manifest.get("suiteId"), manifest.get("backend"), manifest.get("modes")) != ("coding", "mock", CODING_MODES):
+        raise ValueError("invalid coding manifest identity or modes")
+    paths = manifest.get("cases")
+    if (not isinstance(manifest.get("datasetVersion"), str) or not manifest["datasetVersion"]
+            or not isinstance(paths, list) or not paths
+            or any(not isinstance(name, str) or not re.fullmatch(
+                r"evaluation/suites/coding/cases/[a-z0-9-]+\.json", name) or name.endswith("-live.json") for name in paths)
+            or len(set(paths)) != len(paths)):
+        raise ValueError("invalid or duplicate coding manifest case path")
+    case_directory = repo / CODING_MANIFEST.parent / "cases"
+    # Inventory only rejects omissions. Execution uses the explicit ordered manifest.
+    disk = {path.relative_to(repo).as_posix() for path in case_directory.glob("*.json")
+            if path.name != "read-only-locate-live.json"}
+    if set(paths) != disk:
+        raise ValueError("coding manifest does not match the offline case inventory")
+    cases = []
+    for name in paths:
+        path = repo / name
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("coding manifest case is not a regular in-repository file")
+        case = json.loads(path.read_text(encoding="utf-8"))
+        modes = case.get("modes", CODING_MODES)
+        if (case.get("taskId") != path.stem or not isinstance(modes, list) or not modes
+                or any(mode not in CODING_MODES for mode in modes) or len(set(modes)) != len(modes)):
+            raise ValueError("coding manifest case identity or applicability is invalid")
+        cases.append((path, case))
+    return manifest, cases
 
 
 def captured_streams(backend, stdout, stderr):
@@ -149,12 +182,20 @@ def build_identity(args, repo, cases):
         grader = data["grader"]
         grader_path = (repo / grader).resolve() if grader.startswith("evaluation/") else repo / "src/main/java/com/paicli/eval/EvalGraderRegistry.java"
         grader_path.relative_to(repo)
-        identities.append({"taskId": data["taskId"], "datasetVersion": data["datasetVersion"],
+        case_identity = {"taskId": data["taskId"], "datasetVersion": data["datasetVersion"],
                            "caseSha256": fingerprint(path), "fixtureSha256": fingerprint(fixture),
                            "grader": grader, "graderSha256": fingerprint(grader_path),
                            "graderHarnessSha256": fingerprint(repo / "src/main/java/com/paicli/eval/FixtureGrader.java"),
                            "budget": data.get("budget", {"maxLlmCalls": 16, "maxTotalTokens": 50000, "maxToolCalls": 20, "maxElapsedMillis": 120000}),
-                           "modes": data.get("modes", ["react", "plan", "team"])})
+                           "modes": data.get("modes", CODING_MODES)}
+        if args.backend == "mock" and data.get("mockScenario") == "coverage-script":
+            script = (repo / CODING_MANIFEST.parent / "mock-scripts" / (data["taskId"] + ".json")).resolve()
+            script.relative_to(repo)
+            case_identity["mockScriptSha256"] = fingerprint(script)
+        if grader == "coverage-runtime":
+            case_identity["graderImplementationSha256"] = fingerprint(
+                repo / "src/main/java/com/paicli/eval/CoverageRuntimeGrader.java")
+        identities.append(case_identity)
     return {"backend": args.backend, "provider": args.provider if args.backend == "live" else "mock",
             "model": args.model if args.backend == "live" else "deterministic-eval-mock-v2",
             "endpointSha256": hashlib.sha256((args.base_url or "provider-default").encode()).hexdigest(),
@@ -175,12 +216,17 @@ def build_identity(args, repo, cases):
                      "classpathSha256": [fingerprint((repo / item).resolve()) for item in args.classpath.split(os.pathsep)]}}
 
 
-def read_result(path, task_id, mode, trial_id):
+def read_result(path, task_id, mode, trial_id, expected_backend=None):
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(result, dict) or any(result.get(k) != v for k, v in
                 (("taskId", task_id), ("mode", mode), ("trialId", trial_id))):
             raise ValueError("mismatched identity")
+        if expected_backend is not None:
+            backends = [item.get("summary") for item in result.get("evidence", [])
+                        if isinstance(item, dict) and item.get("type") == "backend"]
+            if backends != [expected_backend]:
+                raise ValueError("mismatched backend evidence")
         if result.get("evalVerdict") not in ("pass", "fail", "not_evaluated"):
             raise ValueError("invalid verdict")
         if result.get("runStatus") not in ("not_started", "completed", "error", "timeout", "budget_exceeded", "cancelled"):
@@ -190,7 +236,7 @@ def read_result(path, task_id, mode, trial_id):
         if result["runStatus"] == "not_started" and result["evalVerdict"] != "not_evaluated":
             raise ValueError("invalid not-started verdict")
         return result
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):
         return {"evalVerdict": "not_evaluated", "errorCategory": "infra_error", "reason": "missing, invalid or mismatched result"}
 
 
@@ -289,7 +335,8 @@ def main() -> int:
     parser.add_argument("--max-total-llm-calls", type=int, default=1000000)
     parser.add_argument("--max-total-tokens", type=int, default=1000000000)
     parser.add_argument("--max-total-elapsed-seconds", type=int, default=3600)
-    parser.add_argument("cases", nargs="+")
+    parser.add_argument("--coding-manifest", action="store_true")
+    parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
     repo = args.repo.resolve()
     output = args.output_root.resolve()
@@ -299,6 +346,15 @@ def main() -> int:
         parser.error("repetitions must be positive")
     if len(set(args.modes)) != len(args.modes) or min(args.timeout_seconds, args.max_total_llm_calls, args.max_total_tokens, args.max_total_elapsed_seconds) <= 0:
         parser.error("modes must be unique and budgets positive")
+    if args.coding_manifest:
+        if args.cases or args.backend != "mock" or args.modes != CODING_MODES or args.repetitions != 1:
+            parser.error("--coding-manifest requires mock, react plan team, one repeat and no explicit case paths")
+        try:
+            manifest, cases = load_coding_manifest(repo)
+        except (OSError, TypeError, ValueError, AttributeError) as error:
+            parser.error("cannot validate coding manifest: " + str(error))
+    elif not args.cases:
+        parser.error("supply case paths or --coding-manifest")
     if args.backend == "live":
         if not args.confirm_live_readonly:
             parser.error("live backend requires --confirm-live-readonly")
@@ -308,10 +364,14 @@ def main() -> int:
             parser.error("live backend requires TAOPLAN_EVAL_API_KEY")
         if os.environ.get("TAOPLAN_EVAL_LIVE_AUTHORIZED") != "gate-a2-approved":
             parser.error("live execution remains blocked until Gate A2 approval")
-    cases = [((repo / name).resolve(), json.loads((repo / name).read_text(encoding="utf-8"))) for name in args.cases]
+    if not args.coding_manifest:
+        cases = [((repo / name).resolve(), json.loads((repo / name).read_text(encoding="utf-8"))) for name in args.cases]
     if len({data["taskId"] for _, data in cases}) != len(cases):
         parser.error("duplicate task identity")
     identity = build_identity(args, repo, cases)
+    if args.coding_manifest:
+        identity["codingManifest"] = {"datasetVersion": manifest["datasetVersion"],
+                                      "sha256": fingerprint(repo / CODING_MANIFEST)}
     started_at = time.monotonic()
     total_calls = 0
     total_tokens = 0
@@ -373,7 +433,8 @@ def main() -> int:
                     terminate_tree(process)
                     stdout, stderr, status = "", "outer timeout terminated process tree", "timeout"
                 result_path = trial_dir / "results" / "result.json"
-                trial_result = read_result(result_path, case_data["taskId"], mode, trial_id)
+                trial_result = read_result(result_path, case_data["taskId"], mode, trial_id,
+                                           expected_backend="mock" if args.coding_manifest else None)
                 if status == "timeout":
                     trial_result.update({"evalVerdict": "not_evaluated", "runStatus": "timeout",
                                          "errorCategory": None,

@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/UnsignedByte.java",
+        "content": "package evalfixture;\n\npublic final class UnsignedByte {\n    public static int toInt(byte value) {\n        return Byte.toUnsignedInt(value);\n    }\n}\n"
+      }
+    }
+  ]
+]

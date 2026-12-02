@@ -3,6 +3,7 @@
 import argparse
 import json
 import pathlib
+import re
 import sys
 try:
     from evaluation.runner.run_trials import number, summarize_rows, batch_succeeded
@@ -18,6 +19,24 @@ def validate(report):
     required = ("backend", "provider", "model", "endpointSha256", "graderRegistrySha256", "runnerSha256", "cases", "modes", "repetitions", "budgets", "environment", "code")
     if any(not identity.get(key) for key in required):
         return ["incomplete identity"]
+    for field in ("backend", "provider", "model"):
+        if field in report and report[field] != identity[field]:
+            errors.append("report and identity disagree: " + field)
+    backend = identity["backend"]
+    live_policy = identity.get("liveEvidencePolicy")
+    if backend == "live":
+        if (not isinstance(live_policy, dict) or live_policy.get("version") != "no-payload-v1"
+                or not valid_sha256(live_policy.get("logbackConfigurationSha256"))
+                or not isinstance(identity["provider"], str) or identity["provider"] == "mock"
+                or not isinstance(identity["model"], str) or identity["model"].startswith("deterministic-eval-mock")):
+            errors.append("invalid live identity or evidence policy")
+    elif backend != "mock" or identity["provider"] != "mock" or live_policy is not None:
+        errors.append("invalid mock identity or backend")
+    if "codingManifest" in identity:
+        manifest = identity["codingManifest"]
+        if (backend != "mock" or not isinstance(manifest, dict) or not manifest.get("datasetVersion")
+                or not valid_sha256(manifest.get("sha256"))):
+            errors.append("invalid coding manifest identity")
     for section, keys in {"budgets": ("timeoutSeconds", "maxTotalLlmCalls", "maxTotalTokens", "maxTotalElapsedSeconds"),
                           "environment": ("os", "machine", "cpuCount", "hostSha256", "python", "java", "childEnvironmentPolicy", "timing"),
                           "code": ("revision", "sourceSha256", "classpathSha256")}.items():
@@ -34,6 +53,15 @@ def validate(report):
         return errors + ["incomplete case identity"]
     if len({c["taskId"] for c in cases}) != len(cases):
         errors.append("duplicate case identity")
+    for case in cases:
+        for field in ("mockScriptSha256", "graderImplementationSha256"):
+            if field in case and not valid_sha256(case[field]):
+                errors.append("invalid " + field)
+        if (backend == "mock" and isinstance(case["taskId"], str) and case["taskId"].startswith("coverage-")
+                and not valid_sha256(case.get("mockScriptSha256"))):
+            errors.append("missing coverage mock script identity")
+        if case["grader"] == "coverage-runtime" and not valid_sha256(case.get("graderImplementationSha256")):
+            errors.append("missing coverage runtime grader identity")
     expected = {(c["taskId"], m, r): m in c["modes"] for c in cases for m in modes for r in range(1, repetitions + 1)}
     rows = report.get("trials")
     if not isinstance(rows, list):
@@ -74,14 +102,18 @@ def validate(report):
     return sorted(set(errors))
 
 
+def valid_sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
 def compare(before, after, success_drop=0.0, latency_increase=0.1, token_increase=0.1):
     thresholds = {"successDrop": success_drop, "latencyIncrease": latency_increase, "tokenIncrease": token_increase}
     if any(not number(v) for v in thresholds.values()) or success_drop > 1:
         raise ValueError("thresholds must be finite nonnegative; success drop must be <= 1")
     errors = ["baseline: " + e for e in validate(before)] + ["candidate: " + e for e in validate(after)]
     if not errors:
-        for key in before["identity"]:
-            if key != "code" and before["identity"][key] != after["identity"].get(key):
+        for key in sorted(before["identity"].keys() | after["identity"].keys()):
+            if key != "code" and before["identity"].get(key) != after["identity"].get(key):
                 errors.append("identity mismatch: " + key)
     result = {"schemaVersion": "1.0", "status": "incompatible" if errors else "ok", "reasons": errors,
               "thresholds": thresholds, "cost": None, "costStatus": "unknown",

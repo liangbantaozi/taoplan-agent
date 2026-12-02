@@ -12,6 +12,8 @@ import re
 import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from evaluation.runner import run_trials
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EVAL_ROOT = REPO_ROOT / "evaluation"
@@ -21,7 +23,6 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "evaluation-deterministic.ym
 
 SUITE_FIXTURE_RE = re.compile(r"^evaluation/suites/[a-z0-9-]+/fixtures/.+$")
 SUITE_GRADER_RE = re.compile(r"^evaluation/suites/[a-z0-9-]+/graders/.+\.java$")
-CI_CODING_CASE_RE = re.compile(r"evaluation/suites/coding/cases/[a-z0-9-]+\.json")
 CI_PR_REVIEW_CASE_RE = re.compile(r"evaluation/suites/pr-review/cases/[a-z0-9-]+\.json")
 
 BUILTIN_GRADERS = {
@@ -46,6 +47,7 @@ BUILTIN_GRADERS = {
     "plan-planner-budget-exhaustion",
     "team-worker-budget-exhaustion",
     "team-review-retry-budget-exhaustion",
+    "coverage-runtime",
 }
 
 EXPECTED_PUBLIC_TEMPLATES = {
@@ -85,25 +87,47 @@ class EvaluationLayoutTest(unittest.TestCase):
                 f"Legacy top-level directory must not exist: {legacy_path}",
             )
 
-    def test_ci_thirty_case_manifest_matches_coding_suite_non_live_cases(self) -> None:
+    def test_ci_uses_the_frozen_coding_manifest(self) -> None:
         workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
-        ci_cases = CI_CODING_CASE_RE.findall(workflow_text)
-        self.assertEqual(len(ci_cases), len(set(ci_cases)), "Duplicate case entries in CI workflow")
-        self.assertEqual(len(ci_cases), 30, f"Expected 30 frozen CI cases, found {len(ci_cases)}")
+        self.assertIn("--coding-manifest", workflow_text)
+        self.assertNotIn("evaluation/suites/coding/cases/", workflow_text)
+        self.assertEqual(workflow_text.count(".\\mvnw.cmd"), 3)
+        manifest, cases = run_trials.load_coding_manifest(REPO_ROOT)
+        self.assertEqual(len(cases), 50, f"Expected 50 coding cases for dataset {manifest['datasetVersion']}")
+        self.assertEqual({path.stem for path, data in cases}, {data["taskId"] for path, data in cases})
 
-        disk_non_live = sorted(
-            f"evaluation/suites/coding/cases/{p.name}"
-            for p in (CODING_SUITE / "cases").glob("*.json")
-            if not p.name.endswith("-live.json")
-        )
-        self.assertEqual(set(ci_cases), set(disk_non_live))
+    def test_coding_manifest_rejects_duplicates_omissions_live_and_invalid_case_identity(self) -> None:
+        manifest_path = REPO_ROOT / run_trials.CODING_MANIFEST
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        original_read = Path.read_text
+        first = REPO_ROOT / manifest["cases"][0]
+        for mutation in ("duplicate", "missing", "live", "unknown", "taskId", "modes"):
+            def read(path, *args, **kwargs):
+                value = json.loads(original_read(path, *args, **kwargs))
+                if path == manifest_path:
+                    entries = value["cases"]
+                    if mutation == "duplicate":
+                        entries[0] = entries[1]
+                    elif mutation == "missing":
+                        entries.pop(0)
+                    elif mutation == "live":
+                        entries[0] = "evaluation/suites/coding/cases/read-only-locate-live.json"
+                    elif mutation == "unknown":
+                        entries[0] = "evaluation/suites/coding/cases/unknown.json"
+                if path == first and mutation in ("taskId", "modes"):
+                    value[mutation] = "different" if mutation == "taskId" else ["review"]
+                return json.dumps(value)
+            with self.subTest(mutation=mutation), patch.object(Path, "read_text", read):
+                with self.assertRaises(ValueError):
+                    run_trials.load_coding_manifest(REPO_ROOT)
 
     def test_all_coding_cases_reference_valid_existing_fixtures_and_graders(self) -> None:
         case_files = sorted((CODING_SUITE / "cases").glob("*.json"))
-        self.assertEqual(len(case_files), 31, f"Expected 31 coding case JSONs, found {len(case_files)}")
-
         for case_file in case_files:
             data = json.loads(case_file.read_text(encoding="utf-8"))
+            if data.get("mockScenario") == "coverage-script":
+                script = CODING_SUITE / "mock-scripts" / case_file.name
+                self.assertTrue(script.is_file(), f"Missing mock script for {case_file.name}")
             fixture = data.get("fixture", "")
             self.assertTrue(
                 _validate_safe_relative(fixture) and SUITE_FIXTURE_RE.match(fixture),

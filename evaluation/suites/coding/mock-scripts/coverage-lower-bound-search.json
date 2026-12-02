@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/LowerBound.java",
+        "content": "package evalfixture;\n\npublic final class LowerBound {\n    public static int find(int[] sorted, int target) {\n        int low = 0;\n        int high = sorted.length;\n        while (low < high) {\n            int mid = low + (high - low) / 2;\n            if (sorted[mid] < target) low = mid + 1;\n            else high = mid;\n        }\n        return low;\n    }\n}\n"
+      }
+    }
+  ]
+]

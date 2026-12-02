@@ -3,6 +3,7 @@ package com.paicli.eval;
 import com.paicli.llm.LlmClient;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,16 +11,50 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Deterministic backend shared by ReAct, Plan and Team evaluation adapters. */
 public final class ScriptedEvalLlm implements LlmClient {
+    static final String COVERAGE_SCENARIO = "coverage-script";
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private final String scenario;
     private final EvalBudget budget;
     private final EvalUsageLedger ledger;
     private final Map<String, Integer> callsBySource = new HashMap<>();
     private final AtomicInteger toolCallIds = new AtomicInteger();
+    private final List<List<ScriptTool>> script;
+
+    private record ScriptTool(String name, com.fasterxml.jackson.databind.JsonNode arguments) {}
 
     public ScriptedEvalLlm(String scenario, EvalBudget budget, EvalUsageLedger ledger) {
+        this(scenario, budget, ledger, List.of());
+    }
+
+    private ScriptedEvalLlm(String scenario, EvalBudget budget, EvalUsageLedger ledger, List<List<ScriptTool>> script) {
         this.scenario = scenario;
         this.budget = budget;
         this.ledger = ledger;
+        this.script = script;
+    }
+
+    static ScriptedEvalLlm forCase(EvalCase evalCase, Path repository, EvalBudget budget,
+                                   EvalUsageLedger ledger) throws IOException {
+        if (!COVERAGE_SCENARIO.equals(evalCase.mockScenario())) {
+            return new ScriptedEvalLlm(evalCase.mockScenario(), budget, ledger);
+        }
+        if (!evalCase.taskId().matches("coverage-[a-z0-9-]+")) {
+            throw new IOException("Invalid coverage script identity");
+        }
+        Path directory = repository.resolve("evaluation/suites/coding/mock-scripts").toRealPath();
+        Path file = directory.resolve(evalCase.taskId() + ".json").toRealPath();
+        if (!file.getParent().equals(directory) || !directory.startsWith(repository.toRealPath())) {
+            throw new IOException("Coverage script must be inside the repository script directory");
+        }
+        var script = JSON.readValue(file.toFile(),
+                new com.fasterxml.jackson.core.type.TypeReference<List<List<ScriptTool>>>() {});
+        if (script == null || script.isEmpty() || script.stream().anyMatch(group -> group == null || group.isEmpty()
+                || group.stream().anyMatch(tool -> tool == null
+                || !List.of("read_file", "write_file").contains(tool.name())
+                || tool.arguments() == null || !tool.arguments().isObject()))) {
+            throw new IOException("Invalid coverage script");
+        }
+        return new ScriptedEvalLlm(COVERAGE_SCENARIO, budget, ledger, script);
     }
 
     @Override public synchronized ChatResponse chat(List<Message> messages, List<Tool> tools) throws IOException {
@@ -109,6 +144,12 @@ public final class ScriptedEvalLlm implements LlmClient {
     }
 
     private ChatResponse executionResponse(List<Message> messages, String source, int callNumber) {
+        if (!script.isEmpty()) {
+            if (callNumber > script.size()) return textResponse("mock trial complete", 12, 4);
+            return toolResponse(script.get(callNumber - 1).stream()
+                    .map(tool -> call(tool.name(), tool.arguments().toString()))
+                    .toArray(ToolCall[]::new));
+        }
         if ("pr-review".equals(source)) {
             return prReviewResponse(callNumber);
         }
