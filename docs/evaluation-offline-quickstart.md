@@ -8,6 +8,8 @@ The paths below are examples; populate the offline cache separately. This wrappe
 ```powershell
 $offline = @{ JavaHome = 'D:/tools/jdk-17'; MavenCache = 'D:/eval-cache/m2' }
 .\evaluation\runner\run_offline_evaluation.ps1 @offline -OwnCases
+.\evaluation\runner\run_offline_evaluation.ps1 @offline -PrReview
+.\evaluation\runner\run_offline_evaluation.ps1 @offline -OwnCases -PrReview
 .\evaluation\runner\run_offline_evaluation.ps1 @offline -PublicMock -PublicTaskDirectory D:/eval-tasks/google__gson-2479
 .\evaluation\runner\run_offline_evaluation.ps1 @offline -DockerAcceptance -PublicTaskDirectory D:/eval-tasks/google__gson-2479
 # Separate scopes in one report:
@@ -17,14 +19,14 @@ $offline = @{ JavaHome = 'D:/tools/jdk-17'; MavenCache = 'D:/eval-cache/m2' }
 No selection is an error. `-Backend offline` is the default and only accepted backend.
 There is no live/provider/key option. Set `-JavaHome <existing-D-drive-JDK-directory>`
 or an existing D-drive `JAVA_HOME`
-(Java 17+). `mvn.cmd`, `python.exe` (own cases) and `docker` (public/Docker scopes) must
+(Java 17+). `mvn.cmd`, `python.exe` (own cases and PR review) and `docker` (public/Docker scopes) must
 already be available. Missing dependencies/images fail closed; nothing is installed/downloaded.
 
 The own-case read-only live calibration (Gate A2) is not part of this wrapper. It runs `run_trials.py
 --backend live --confirm-live-readonly` on `read-only-locate-live.json` only (`2b-gate-a2-r3`; live
 tools `read_file`, `list_dir`, `glob_files`; `glm` accepts `--base-url`). Its single 2026-10-05 run
-(3/3 pass, n=1) is not a capability or cost result; see README. The frozen 30-case `-OwnCases` list
-excludes `*-live.json`, so mock matrix results are unaffected.
+(3/3 pass, n=1) supplies a historical read-only calibration observation. The
+[coding mock manifest](../evaluation/suites/coding/manifest.json) excludes the Gate A2 case.
 
 ## Paths and assembly
 
@@ -53,8 +55,8 @@ by this entry and must already satisfy the operator's D-drive storage policy.
 
 | Option | Existing implementation | Scope |
 | --- | --- | --- |
-| `-OwnCases` | `run_trials.py`, `EvalMain` | Frozen CI explicit 30-case list (`evaluation/suites/coding`), one repeat in ReAct/Plan/Team: 90 records, 71 applicable, 19 N/A; mock backend; 180-second outer trial timeout |
-| PR Review Suite (CI / direct runner) | `run_trials.py --modes review`, `EvalMain` | Frozen 8-case PR review suite (`evaluation/suites/pr-review/{manifest.json,cases,fixtures,graders}`), `review` mode, mock backend, independent compiled `PrReviewSuiteGrader.java`; Gate A live remains blocked |
+| `-OwnCases` | `run_trials.py --coding-manifest`, `EvalMain` | Versioned coding manifest v4.0, 50 cases, one repeat in ReAct/Plan/Team with per-case applicability, mock backend and 180-second outer trial timeout |
+| `-PrReview` | `run_trials.py --modes review`, `EvalMain` | Versioned 8-case manifest (`evaluation/suites/pr-review/manifest.json`), one repeat, mock backend, independent `PrReviewSuiteGrader.java` and 120-second outer trial timeout |
 | `-PublicMock` | `PublicBenchmarkMain --mode agent-pipeline-mock` | Defaults to one ReAct Gson marker; explicit task/image mappings and selected modes; task-specific Agent timeouts below, verifier stays 300 seconds |
 | `-DockerAcceptance` | `PublicBenchmarkDockerIsolationTest` | Explicit real-Docker opt-in: three timeout checks, limited isolation probe and its own mock E2E; five tests expected, zero skips |
 
@@ -89,18 +91,23 @@ The public marker intentionally reports `completed` / `fail`: 3 tests executed, 
 `scoreEligible=false`. The Docker test asserting this exact failure can **pass**: it validates
 pipeline behavior, not solving Gson. Docker candidate observations stay separate and do not
 turn successful infrastructure acceptance into failed acceptance. Own-case expected budget
-stops/Reviewer rejection may have non-success run status with grader `pass`; preserve both.
+stops/Reviewer rejection may have non-success run status with grader `pass`. The PR review
+budget-stop case reports trial process `completed`, run status `budget_exceeded` and verdict `pass`.
 
-Wrapper exits:
+| Wrapper exit | Meaning |
+| --- | --- |
+| **0** | All selected suite grading and infrastructure checks passed |
+| **1** | A standalone candidate grader returned `fail` with usable completed evidence |
+| **2** | Infrastructure failure, incomplete or missing evidence, unstarted applicable work, timeout, skipped Docker acceptance or unknown outcome |
 
-- **0:** requested own-case grading / infrastructure acceptance passed; not proof of a public solution.
-- **1:** a standalone candidate grader returned `fail` with usable completed evidence.
-- **2:** infrastructure failure, incomplete/missing evidence, unstarted applicable work, timeout,
-  skipped Docker acceptance or unknown outcome.
+When both `-OwnCases` and `-PrReview` are selected, the report identifies their rows as `own`
+and `pr-review` and links to each runner summary. All eight review cases must have one applicable
+trial with usable evidence. Exit 2 takes precedence when any selected suite has an infrastructure
+or evidence failure.
 
 Unselected scopes are explicit `not_selected` rows. N/A modes, unstarted trials, skipped tests
 and unknown results remain visible and are not candidate passes. Read the own runner summary
-for its pass/fail denominator and excluded counts; never use all 90 records as that denominator.
+for its pass/fail denominator and excluded counts.
 If a runner fails before producing a summary, its stage is failed/unknown; no trial outcomes
 are invented. Docker embedded candidate rows are observations, not additional standalone trials.
 
@@ -161,7 +168,9 @@ independently confirmed stopped and retained. The embedded mock E2E is completed
 task/mode/repeat. Its version 3 report preserves the existing `summary` and `trials` fields and
 adds execution identity, observed process elapsed time, failure classes and metric coverage.
 Identity includes case/fixture/grader content, selected modes and repeat count, budgets,
-provider/model/endpoint identity and execution environment. Source revision/content and the
+provider/model/endpoint identity and execution environment. Coding v4 records the manifest hash,
+and the new scripted cases record each mock script hash and applicable runtime grader implementation hash.
+Source revision/content and the
 executed classpath identify the tested version. A different tested version is expected in a
 version comparison; changing the evaluation runner or task/grader contract is not an equivalent
 experiment.

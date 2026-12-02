@@ -2,13 +2,21 @@
 
 | Suite | Inputs and grader | Run |
 | --- | --- | --- |
-| Coding | [Case manifests](suites/coding/cases/), [fixtures](suites/coding/fixtures/), [graders](suites/coding/graders/). The [CI workflow](../.github/workflows/evaluation-deterministic.yml) lists the 30 frozen mock cases. | Use `-OwnCases` as described in the [offline quickstart](../docs/evaluation-offline-quickstart.md). |
-| PR review | [Eight-case manifest](suites/pr-review/manifest.json), [case files](suites/pr-review/cases/), [fixtures](suites/pr-review/fixtures/), [independent grader](suites/pr-review/graders/PrReviewSuiteGrader.java). | Run the [Python runner](runner/run_trials.py) in `review` mode. |
+| Coding | [50-case mock manifest](suites/coding/manifest.json), [cases](suites/coding/cases/), [fixtures](suites/coding/fixtures/), [graders](suites/coding/graders/). CI and the wrapper use the same manifest. | Use `-OwnCases` as described in the [offline quickstart](../docs/evaluation-offline-quickstart.md). |
+| PR review | [Eight-case manifest](suites/pr-review/manifest.json), [case files](suites/pr-review/cases/), [fixtures](suites/pr-review/fixtures/), [independent grader](suites/pr-review/graders/PrReviewSuiteGrader.java). | Use `-PrReview` as described in the [offline quickstart](../docs/evaluation-offline-quickstart.md). |
 | Public benchmark | [Image templates](public/) and [task preparation, controls, and scoring](../docs/evaluation-public-benchmark-subset.md). | Select a public scope in the [offline quickstart](../docs/evaluation-offline-quickstart.md). |
 
 ## Run the PR review mock suite
 
-From the repository root, use a packaged JAR built from the checkout under evaluation. Set `$jar` to its path and `$outputRoot` to a fresh D-drive directory.
+From the repository root, point the unified entry at an existing D-drive JDK and offline Maven cache.
+
+```powershell
+$offline = @{ JavaHome = 'D:/tools/jdk-17'; MavenCache = 'D:/eval-cache/m2' }
+.\evaluation\runner\run_offline_evaluation.ps1 @offline -PrReview
+.\evaluation\runner\run_offline_evaluation.ps1 @offline -OwnCases -PrReview
+```
+
+The entry builds a JAR, runs the eight manifest cases once in mock `review` mode and writes the suite's rows under `pr-review` in the report. For a direct runner invocation with a previously built checkout JAR, set `$jar` to its path and `$outputRoot` to a fresh D-drive directory.
 
 ```powershell
 $cases = (Get-Content evaluation/suites/pr-review/manifest.json -Raw | ConvertFrom-Json).cases
