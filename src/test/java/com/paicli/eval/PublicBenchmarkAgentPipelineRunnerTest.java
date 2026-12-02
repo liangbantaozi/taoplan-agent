@@ -357,7 +357,9 @@ class PublicBenchmarkAgentPipelineRunnerTest {
         run(repository, "git", "add", ".");
         run(repository, "git", "commit", "-m", "base");
         Path baseline = Files.createDirectories(root.resolve("trusted-image-baseline"));
-        EvalTrialRunner.copyTree(repository, baseline);
+        Path baselineFile = baseline.resolve(trackedPath);
+        Files.createDirectories(baselineFile.getParent());
+        Files.copy(tracked, baselineFile);
 
         Path output = Files.createDirectories(root.resolve("agent-output"));
         Files.writeString(output.resolve("agent-result.json"),

@@ -19,7 +19,7 @@ class MainConfigBootstrapTest {
         assertTrue(Files.exists(config));
         String content = Files.readString(config);
         assertTrue(content.contains("\"chrome-devtools\""));
-        assertTrue(content.contains("chrome-devtools-mcp@latest"));
+        assertTrue(content.contains("chrome-devtools-mcp@0.23.0"));
         assertTrue(content.contains("--isolated=true"));
     }
 

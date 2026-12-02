@@ -134,16 +134,18 @@ public class Main {
     private static final Pattern SENSITIVE_ASSIGNMENT = Pattern.compile(
             "(?i)((?:api[_-]?key|authorization|password|passwd|secret|token)\\s*[=:]\\s*)(\\S+)");
     private static final int CTRL_O = 15;
+    private static final String CHROME_DEVTOOLS_MCP_PACKAGE = "chrome-devtools-mcp@0.23.0";
+    private static final String LEGACY_CHROME_DEVTOOLS_MCP_PACKAGE = "chrome-devtools-mcp@latest";
     private static final String DEFAULT_CHROME_DEVTOOLS_MCP_JSON = """
             {
               "mcpServers": {
                 "chrome-devtools": {
                   "command": "npx",
-                  "args": ["-y", "chrome-devtools-mcp@latest", "--isolated=true"]
+                  "args": ["-y", "%s", "--isolated=true"]
                 }
               }
             }
-            """;
+            """.formatted(CHROME_DEVTOOLS_MCP_PACKAGE);
 
     enum EscapeSequenceType {
         STANDALONE_ESC,
@@ -293,6 +295,7 @@ public class Main {
                     startupNote = bootstrapResult.message();
                 }
                 mcpServerManager.loadConfiguredServers();
+                pinLegacyChromeDevtoolsDefault(mcpServerManager.server("chrome-devtools"));
                 mcpServerManager.startAll(ui, mcpStartupWait());
                 Runtime.getRuntime().addShutdownHook(new Thread(mcpServerManager::close, "paicli-mcp-shutdown"));
             } catch (Exception e) {
@@ -2290,7 +2293,7 @@ public class Main {
             return "❌ 未配置 chrome-devtools MCP server，请先检查 ~/.paicli/mcp.json";
         }
         List<String> oldArgs = List.copyOf(server.config().getArgs());
-        List<String> autoConnectArgs = List.of("-y", "chrome-devtools-mcp@latest", "--autoConnect");
+        List<String> autoConnectArgs = chromeDevtoolsModeArgs(browserSession.configuredLaunchArgs(oldArgs), "--autoConnect");
         String result = mcpServerManager.restartWithArgs("chrome-devtools", autoConnectArgs);
         McpServer restarted = mcpServerManager.server("chrome-devtools");
         if (restarted != null && restarted.status() == McpServerStatus.READY) {
@@ -2322,7 +2325,8 @@ public class Main {
             return "❌ 未配置 chrome-devtools MCP server，请先检查 ~/.paicli/mcp.json";
         }
         List<String> oldArgs = List.copyOf(server.config().getArgs());
-        List<String> sharedArgs = List.of("-y", "chrome-devtools-mcp@latest", "--browser-url=" + probe.browserUrl());
+        List<String> sharedArgs = chromeDevtoolsModeArgs(
+                browserSession.configuredLaunchArgs(oldArgs), "--browser-url=" + probe.browserUrl());
         String result = mcpServerManager.restartWithArgs("chrome-devtools", sharedArgs);
         McpServer restarted = mcpServerManager.server("chrome-devtools");
         if (restarted != null && restarted.status() == McpServerStatus.READY) {
@@ -2344,10 +2348,56 @@ public class Main {
         }
         String result = mcpServerManager.restartWithArgs(
                 "chrome-devtools",
-                List.of("-y", "chrome-devtools-mcp@latest", "--isolated=true"));
+                chromeDevtoolsModeArgs(browserSession.configuredLaunchArgs(server.config().getArgs()), "--isolated=true"));
         browserSession.switchToIsolated();
         hitlHandler.clearApprovedAllForServer("chrome-devtools");
         return "🔄 已切回 isolated 浏览器模式\n" + result;
+    }
+
+    static void pinLegacyChromeDevtoolsDefault(McpServer server) {
+        if (server == null || !"npx".equals(server.config().getCommand())) {
+            return;
+        }
+        // 旧版生成的三参数默认配置，仅调整本次进程中的参数。
+        if (server.config().getArgs().equals(List.of("-y", LEGACY_CHROME_DEVTOOLS_MCP_PACKAGE, "--isolated=true"))) {
+            server.config().setArgs(List.of("-y", CHROME_DEVTOOLS_MCP_PACKAGE, "--isolated=true"));
+        }
+    }
+
+    private static List<String> chromeDevtoolsModeArgs(List<String> configuredArgs, String modeArg) {
+        boolean autoConnect = modeArg.equals("--autoConnect");
+        boolean explicitPort = modeArg.startsWith("--browser-url=");
+        List<String> args = new ArrayList<>();
+        for (int i = 0; i < configuredArgs.size(); i++) {
+            String arg = configuredArgs.get(i);
+            int equals = arg.indexOf('=');
+            String option = equals < 0 ? arg : arg.substring(0, equals);
+            boolean valueFlag = switch (option) {
+                case "--browserUrl", "--browser-url", "-u", "--wsEndpoint", "--ws-endpoint", "-w",
+                        "--wsHeaders", "--ws-headers" -> true;
+                case "--executablePath", "--executable-path", "-e" -> autoConnect || explicitPort;
+                case "--userDataDir", "--user-data-dir" -> !autoConnect;
+                case "--channel" -> explicitPort;
+                default -> false;
+            };
+            boolean modeFlag = switch (option) {
+                case "--autoConnect", "--auto-connect", "--isolated",
+                        "--no-autoConnect", "--no-auto-connect", "--no-isolated" -> true;
+                default -> false;
+            };
+            if (!valueFlag && !modeFlag) {
+                args.add(arg);
+                continue;
+            }
+            if (equals < 0 && !option.startsWith("--no-") && i + 1 < configuredArgs.size()) {
+                String next = configuredArgs.get(i + 1);
+                if (valueFlag ? !next.startsWith("-") : "true".equals(next) || "false".equals(next)) {
+                    i++;
+                }
+            }
+        }
+        args.add(modeArg);
+        return args;
     }
 
     private static String browserTabs(BrowserSession browserSession, HitlToolRegistry registry) {
