@@ -7,18 +7,23 @@ param(
     [string]$PublicTaskManifest,
     [ValidateSet('react','plan','team')][string[]]$PublicModes = @('react'),
     [ValidateSet('offline')][string]$Backend = 'offline',
-    [string]$JavaHome = 'D:\Java\jdk-17.0.20.1+1'
+    [string]$JavaHome = $env:JAVA_HOME,
+    [string]$OutputBase,
+    [string]$MavenCache,
+    [string]$PublicTaskDirectory,
+    [switch]$PrReview
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not ($OwnCases -or $PublicMock -or $DockerAcceptance)) {
-    throw 'Select -OwnCases, -PublicMock and/or -DockerAcceptance explicitly.'
+if (-not ($OwnCases -or $PrReview -or $PublicMock -or $DockerAcceptance)) {
+    throw 'Select -OwnCases, -PrReview, -PublicMock and/or -DockerAcceptance explicitly.'
 }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$base = 'D:\codextest\taoplan-eval-work'
+if ([string]::IsNullOrWhiteSpace($OutputBase)) { $OutputBase = Join-Path $repo 'tmp/evaluation' }
+$base = [IO.Path]::GetFullPath($OutputBase)
 $root = Join-Path $base ('stage1i-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-$m2 = Join-Path $base 'm2'
-$task = Join-Path $base 'pilot\google__gson-2479-archive-fallback'
+$m2 = $MavenCache
+$task = $PublicTaskDirectory
 $agentImage = 'taoplan-eval/sweb-gson-2479:agent-java17-stage1g-20261004'
 $verifierImage = 'taoplan-eval/sweb-gson-2479:pilot-offline'
 
@@ -67,19 +72,38 @@ function Invoke-Logged([string]$Program, [string[]]$Arguments, [string]$Log) {
 function Get-ReportExit($Rows, $Selections) {
     $selected = @($Rows | Where-Object { $_.id -eq 'stage' -and $Selections[$_.stage] })
     $ownTrials = @($Rows | Where-Object { $_.stage -eq 'own' -and $_.id -ne 'stage' })
+    $reviewTrials = @($Rows | Where-Object { $_.stage -eq 'pr-review' -and $_.id -ne 'stage' })
     $publicTrials = @($Rows | Where-Object { $_.stage -eq 'public' -and $_.id -ne 'stage' })
     $infra = @($selected | Where-Object {
         $_.runStatus -eq 'unknown' -or ($_.processStatus -ne 'completed' -and
-            -not ($_.stage -eq 'own' -and $_.exitCode -eq 1 -and $ownTrials.Count -eq 90))
+            -not ($_.stage -eq 'own' -and $_.exitCode -eq 1) -and
+            -not ($_.stage -eq 'pr-review' -and $_.exitCode -eq 1))
     }).Count -gt 0
-    if ($Selections.own -and $ownTrials.Count -ne 90) { $infra = $true }
-    if ($Selections.own -and @($ownTrials | Where-Object processStatus -ne 'not_applicable').Count -ne 71) { $infra = $true }
+    if ($Selections.own) {
+        $ownStage = @($selected | Where-Object stage -eq 'own')
+        $applicable = @($ownTrials | Where-Object processStatus -ne 'not_applicable')
+        $ownExit = if (@($applicable | Where-Object evalVerdict -eq 'fail').Count -gt 0) { 1 } else { 0 }
+        if ($ownStage.Count -ne 1 -or $ownStage[0].exitCode -ne $ownExit -or $applicable.Count -eq 0 -or
+            @($applicable | Where-Object {
+                $_.processStatus -ne 'completed' -or $null -eq $_.exitCode -or $_.exitCode -ne 0 -or
+                $_.runStatus -notin @('completed', 'error', 'budget_exceeded')
+            }).Count -gt 0) { $infra = $true }
+    }
+    if ($Selections['pr-review']) {
+        $reviewStage = @($selected | Where-Object stage -eq 'pr-review')
+        $reviewExit = if (@($reviewTrials | Where-Object evalVerdict -eq 'fail').Count -gt 0) { 1 } else { 0 }
+        if ($reviewStage.Count -ne 1 -or $reviewStage[0].exitCode -ne $reviewExit -or
+            $reviewTrials.Count -ne 8 -or
+            @($reviewTrials | Where-Object {
+                $_.processStatus -ne 'completed' -or $null -eq $_.exitCode -or $_.exitCode -ne 0 -or
+                $_.runStatus -notin @('completed', 'budget_exceeded', 'error')
+            }).Count -gt 0) { $infra = $true }
+    }
     $expectedPublic = if ($Selections.Contains('publicExpected')) { [int]$Selections.publicExpected } else { 1 }
     if ($Selections.public -and $publicTrials.Count -ne $expectedPublic) { $infra = $true }
     if (@($publicTrials | Group-Object id | Where-Object Count -gt 1).Count -gt 0) { $infra = $true }
     if (@($publicTrials | Where-Object processStatus -ne 'completed').Count -gt 0) { $infra = $true }
-    if (@($ownTrials | Where-Object { $_.processStatus -notin @('completed', 'not_applicable') }).Count -gt 0) { $infra = $true }
-    $scored = @($ownTrials + $publicTrials | Where-Object processStatus -ne 'not_applicable')
+    $scored = @($ownTrials + $reviewTrials + $publicTrials | Where-Object processStatus -ne 'not_applicable')
     if (@($scored | Where-Object {
         $_.evalVerdict -notin @('pass', 'fail') -or
         $_.runStatus -notin @('completed', 'error', 'budget_exceeded', 'timeout', 'cancelled', 'not_started') -or
@@ -89,6 +113,79 @@ function Get-ReportExit($Rows, $Selections) {
     if ($infra) { return 2 }
     if (@($scored | Where-Object evalVerdict -eq 'fail').Count -gt 0) { return 1 }
     return 0
+}
+
+function Get-OwnExpected {
+    $manifest = Get-Content -LiteralPath "$repo/evaluation/suites/coding/manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    $expected = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::Ordinal)
+    foreach ($path in $manifest.cases) {
+        if ($path -cnotmatch '^evaluation/suites/coding/cases/[a-z0-9-]+\.json$' -or $path.EndsWith('-live.json')) {
+            throw 'Invalid case path in the coding mock manifest.'
+        }
+        $case = Get-Content -LiteralPath (Join-Path $repo $path) -Raw -Encoding UTF8 | ConvertFrom-Json
+        $applicable = if ($null -ne $case.PSObject.Properties['modes']) { $case.modes } else { $manifest.modes }
+        foreach ($mode in $manifest.modes) {
+            $expected.Add(($case.taskId + '/' + $mode), ($mode -cin $applicable))
+        }
+    }
+    return ,$expected
+}
+
+function Assert-OwnSummary($Summary, $Expected) {
+    if ($Summary.backend -cne 'mock' -or $Summary.identity.backend -cne 'mock' -or
+        $Expected.Count -eq 0 -or @($Summary.trials).Count -ne $Expected.Count) {
+        throw 'Coding summary is incomplete or the backend is not mock.'
+    }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($trial in $Summary.trials) {
+        $id = $trial.taskId + '/' + $trial.mode
+        if (-not $Expected.ContainsKey($id) -or -not $seen.Add($id) -or $trial.repeat -ne 1) {
+            throw 'Unexpected or duplicate trial identity in the coding summary.'
+        }
+        if ($Expected[$id] -eq ($trial.processStatus -ceq 'not_applicable') -or
+            (-not $Expected[$id] -and ($trial.evalVerdict -cne 'not_evaluated' -or
+                $trial.runStatus -cne 'not_started' -or $null -ne $trial.exitCode))) {
+            throw "Incorrect trial applicability in the coding summary: $id"
+        }
+    }
+}
+
+function Get-PrReviewCases {
+    $manifest = Get-Content -LiteralPath "$repo/evaluation/suites/pr-review/manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    $grader = 'evaluation/suites/pr-review/graders/PrReviewSuiteGrader.java'
+    if ($manifest.suiteId -cne 'pr-review' -or -not $manifest.datasetVersion -or
+        @($manifest.modes).Count -ne 1 -or $manifest.modes[0] -cne 'review' -or
+        $manifest.grader -cne $grader -or @($manifest.cases).Count -ne 8) {
+        throw 'Expected the versioned eight-case PR review mock manifest.'
+    }
+    $taskIds = @{}
+    foreach ($path in $manifest.cases) {
+        if ($path -cnotmatch '^evaluation/suites/pr-review/cases/[a-z0-9-]+\.json$') {
+            throw 'Unexpected path in PR review manifest.'
+        }
+        $case = Get-Content -LiteralPath (Join-Path $repo $path) -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($case.taskId -cnotmatch '^[a-z0-9-]+$' -or $taskIds.ContainsKey($case.taskId) -or
+            @($case.modes).Count -ne 1 -or $case.modes[0] -cne 'review' -or $case.grader -cne $grader) {
+            throw 'Unexpected or duplicate PR review case identity, mode or grader.'
+        }
+        $taskIds[$case.taskId] = $true
+        [pscustomobject]@{ path = $path; taskId = $case.taskId }
+    }
+}
+
+function Assert-PrReviewSummary($Summary, $Cases) {
+    if ($Summary.backend -cne 'mock' -or @($Summary.trials).Count -ne $Cases.Count) {
+        throw 'PR review summary is incomplete or does not identify the mock backend.'
+    }
+    $expected = @($Cases | ForEach-Object taskId)
+    $seen = @{}
+    foreach ($trial in $Summary.trials) {
+        if ($trial.taskId -cnotin $expected -or $seen.ContainsKey($trial.taskId) -or
+            $trial.mode -cne 'review' -or $trial.repeat -ne 1) {
+            throw 'Unexpected or duplicate trial identity in PR review summary.'
+        }
+        $seen[$trial.taskId] = $true
+    }
 }
 
 function Add-Element($Parent, [string]$Name, [string]$Value) {
@@ -143,22 +240,44 @@ function Add-PipelineRow([string]$Stage, $File, [string]$ProcessStatus, $ExitCod
     $rows.Add($row)
 }
 
+function Get-PublicAgentTimeout($Item) {
+    if ($null -ne $Item.PSObject.Properties['agentTimeoutSeconds']) {
+        $value = $Item.agentTimeoutSeconds
+        if (($value -isnot [int] -and $value -isnot [long]) -or $value -le 0) {
+            throw 'agentTimeoutSeconds must be a positive JSON integer.'
+        }
+        return $value
+    }
+    switch ($Item.instanceId) {
+        'google__gson-2479' { return 300 }
+        'javaparser__javaparser-4538' { return 300 }
+        'projectlombok__lombok-3422' { return 600 }
+        'reactivex__rxjava-7597' { return 600 }
+        'apache__druid-13704' { return 2400 }
+        default { throw 'Unknown public task timeout.' }
+    }
+}
+
 # Optional operator-owned mapping; it authorizes neither image acquisition nor preparation.
 $publicTasks = @([pscustomobject]@{ instanceId = 'google__gson-2479'; taskDir = $task; agentImage = $agentImage; verifierImage = $verifierImage })
 if ($PublicTaskManifest) {
     if (-not $PublicMock) { throw '-PublicTaskManifest requires -PublicMock.' }
     Assert-DPath $PublicTaskManifest
-    $publicTasks = @(Get-Content -LiteralPath $PublicTaskManifest -Raw -Encoding UTF8 | ConvertFrom-Json)
+    # Windows PowerShell 5.1 emits a JSON array as one pipeline object; unwrap after assignment.
+    $publicMapping = Get-Content -LiteralPath $PublicTaskManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    $publicTasks = @($publicMapping)
     $allowedIds = @('google__gson-2479','javaparser__javaparser-4538','projectlombok__lombok-3422','apache__druid-13704','reactivex__rxjava-7597')
     if ($publicTasks.Count -lt 1 -or $publicTasks.Count -gt 5) { throw 'Select 1..5 public tasks explicitly.' }
     $seen = @{}
     foreach ($item in $publicTasks) {
         if ($item.instanceId -notin $allowedIds -or $seen.ContainsKey($item.instanceId)) { throw 'Unknown or duplicate public task.' }
         $seen[$item.instanceId] = $true
-        if (@($item.PSObject.Properties.Name).Count -ne 4 -or
-            @($item.PSObject.Properties.Name | Where-Object { $_ -notin @('instanceId','taskDir','agentImage','verifierImage') }).Count) {
-            throw 'Public mapping requires exactly instanceId/taskDir/agentImage/verifierImage.'
+        $fields = @($item.PSObject.Properties.Name)
+        if (@(@('instanceId','taskDir','agentImage','verifierImage') | Where-Object { $_ -notin $fields }).Count -or
+            @($fields | Where-Object { $_ -notin @('instanceId','taskDir','agentImage','verifierImage','agentTimeoutSeconds') }).Count) {
+            throw 'Public mapping requires instanceId/taskDir/agentImage/verifierImage and optional agentTimeoutSeconds.'
         }
+        [void](Get-PublicAgentTimeout $item)
         Assert-DPath $item.taskDir
         if ([string]::IsNullOrWhiteSpace($item.agentImage) -or [string]::IsNullOrWhiteSpace($item.verifierImage)) { throw 'Explicit local images required.' }
         $yaml = Get-Content -LiteralPath (Join-Path $item.taskDir 'task.yaml')
@@ -167,10 +286,18 @@ if ($PublicTaskManifest) {
 }
 if (@($PublicModes | Select-Object -Unique).Count -ne $PublicModes.Count -or $PublicModes.Count -eq 0) { throw 'Modes must be unique and nonempty.' }
 
-foreach ($path in @($repo, $root, $m2, $task, $JavaHome)) { Assert-DPath $path }
+# Validate configuration before creating any output or invoking a child process.
+if ([string]::IsNullOrWhiteSpace($JavaHome)) { throw 'Specify -JavaHome or an existing D-drive JAVA_HOME.' }
+if ([string]::IsNullOrWhiteSpace($m2)) { throw 'Specify -MavenCache with an existing offline D-drive cache.' }
+if (($DockerAcceptance -or ($PublicMock -and -not $PublicTaskManifest)) -and
+    [string]::IsNullOrWhiteSpace($task)) { throw 'Specify -PublicTaskDirectory for the Gson task, or -PublicTaskManifest for PublicMock.' }
+foreach ($path in @($repo, $root, $m2, $JavaHome)) { Assert-DPath $path }
+if ($task) { Assert-DPath $task }
+if (-not (Test-Path -LiteralPath $m2 -PathType Container)) { throw 'Configured Maven cache is missing; offline only.' }
+if (-not (Test-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe') -PathType Leaf)) { throw 'Configured Java installation is missing; nothing is installed automatically.' }
 New-Item -ItemType Directory -Path $root, "$root/temp", "$root/home", "$root/audit", "$root/python-cache" | Out-Null
 $rows = [Collections.Generic.List[object]]::new()
-$stages = [ordered]@{ own = [bool]$OwnCases; public = [bool]$PublicMock; docker = [bool]$DockerAcceptance }
+$stages = [ordered]@{ own = [bool]$OwnCases; 'pr-review' = [bool]$PrReview; public = [bool]$PublicMock; docker = [bool]$DockerAcceptance }
 foreach ($name in $stages.Keys) {
     $row = New-Row $name 'stage'
     if (-not $stages[$name]) { $row.processStatus = 'not_selected'; $row.reason = 'Not explicitly selected' }
@@ -212,23 +339,33 @@ try {
             if (-not $stages[$name]) { continue }
             $stage = @($rows | Where-Object { $_.stage -eq $name -and $_.id -eq 'stage' })[0]
             try {
-                if ($name -eq 'own') {
+                if ($name -in @('own', 'pr-review')) {
                     $python = (Get-Command python.exe -ErrorAction Stop).Source
-                    # Exactly the existing frozen CI list, not a glob that can absorb live/new cases.
-                    $workflow = Get-Content -LiteralPath "$repo/.github/workflows/evaluation-deterministic.yml" -Raw -Encoding UTF8
-                    $cases = @([regex]::Matches($workflow, 'evaluation/cases/[a-z0-9-]+\.json') | ForEach-Object Value | Select-Object -Unique)
-                    if ($cases.Count -ne 30 -or $cases -match '-live\.json$') { throw 'Frozen 30-case CI manifest changed; review this wrapper before execution.' }
-                    $args = @('-B', "$repo/evaluation/runner/run_trials.py", '--repo', $repo, '--output-root', "$root/own", '--classpath', $jar,
-                        '--backend', 'mock', '--timeout-seconds', '180', '--modes', 'react', 'plan', 'team', '--repetitions', '1', '--') + $cases
-                    $stage.exitCode = Invoke-Logged $python $args "$root/own.log"
-                    $files = @(Get-ChildItem "$root/own/process-summary-*.json" -ErrorAction SilentlyContinue)
-                    if ($files.Count -ne 1) { throw 'Missing or ambiguous own-case summary.' }
-                    $summary = Get-Content -LiteralPath $files[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-                    if (@($summary.trials).Count -ne 90) { throw 'Own-case summary is incomplete: expected 90 records.' }
+                    if ($name -eq 'own') {
+                        $caseArguments = @('--coding-manifest')
+                        $modes = @('react', 'plan', 'team')
+                        $timeout = '180'
+                    } else {
+                        $reviewCases = @(Get-PrReviewCases)
+                        $caseArguments = @('--') + @($reviewCases | ForEach-Object path)
+                        $modes = @('review')
+                        $timeout = '120'
+                    }
+                    $args = @('-B', "$repo/evaluation/runner/run_trials.py", '--repo', $repo, '--output-root', "$root/$name", '--classpath', $jar,
+                        '--backend', 'mock', '--timeout-seconds', $timeout, '--modes') + $modes + @('--repetitions', '1') + $caseArguments
+                    $stage.exitCode = Invoke-Logged $python $args "$root/$name.log"
+                    $files = @(Get-ChildItem "$root/$name/process-summary-*.json" -ErrorAction SilentlyContinue)
+                    if ($files.Count -ne 1) { throw "Missing or ambiguous $name summary." }
                     $stage.evidence = $files[0].FullName
+                    $summary = Get-Content -LiteralPath $files[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ($name -eq 'pr-review') {
+                        Assert-PrReviewSummary $summary $reviewCases
+                    } else {
+                        Assert-OwnSummary $summary (Get-OwnExpected)
+                    }
                     $stage.details = $summary.summary
                     foreach ($trial in $summary.trials) {
-                        $row = New-Row 'own' ($trial.taskId + '/' + $trial.mode)
+                        $row = New-Row $name ($trial.taskId + '/' + $trial.mode)
                         $row.processStatus = Read-Field $trial 'processStatus' 'unknown'
                         $row.exitCode = $trial.exitCode
                         Set-Outcome $row $trial
@@ -248,7 +385,7 @@ try {
                                     $trial.exitCode = Invoke-Logged $java @('-cp', $jar, 'com.paicli.eval.PublicBenchmarkMain',
                                         '--task-dir', $item.taskDir, '--work-dir', $trialRoot, '--mode', 'agent-pipeline-mock',
                                         '--agent-mode', $mode, '--agent-image', $item.agentImage, '--image', $item.verifierImage,
-                                        '--agent-timeout-seconds', '300', '--timeout-seconds', '300') "$trialRoot/process.log"
+                                        '--agent-timeout-seconds', [string](Get-PublicAgentTimeout $item), '--timeout-seconds', '300') "$trialRoot/process.log"
                                     $files = @(Get-ChildItem "$trialRoot/agent-pipeline-results/*/pipeline-summary.json" -ErrorAction SilentlyContinue)
                                     if ($files.Count -ne 1) { throw 'Missing or ambiguous public pipeline summary.' }
                                     $data = Get-Content -LiteralPath $files[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -299,7 +436,7 @@ try {
                 $stage.reason = $_.Exception.Message
             }
         }
-        $reportSelections = [ordered]@{ own = $stages.own; public = $stages.public; docker = $stages.docker; publicExpected = $publicTasks.Count * $PublicModes.Count }
+        $reportSelections = [ordered]@{ own = $stages.own; 'pr-review' = $stages['pr-review']; public = $stages.public; docker = $stages.docker; publicExpected = $publicTasks.Count * $PublicModes.Count }
         $wrapperExit = Get-ReportExit $rows $reportSelections
     } finally { Pop-Location }
 } catch {

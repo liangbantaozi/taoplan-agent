@@ -177,4 +177,20 @@ class PublicBenchmarkAgentRunnerTest {
         assertTrue(index >= 0, "missing option " + option);
         assertEquals(value, command.get(index + 1));
     }
-}
+    @Test void solveCreateIsNonTtyPinnedNoLogAndHasNoCredentialEnvironment()throws Exception {
+        var f=PublicBenchmarkMainTest.fixture(temp.resolve("solve-create"));var workspace=Files.createDirectory(temp.resolve("solve-workspace"));
+        var request=PublicBenchmarkModelBrokerTest.solveRequest(f,workspace);var prepared=PublicBenchmarkAgentRunner.prepareSolveCreate(request);
+        var command=prepared.command();assertEquals("create",command.get(1));assertTrue(command.contains("--interactive"));
+        assertFalse(command.contains("--tty"));assertFalse(command.contains("--rm"));assertTrue(command.contains("--pull=never"));
+        assertOption(command,"--log-driver","none");assertOption(command,"--network","none");assertTrue(command.contains(PublicBenchmarkMainTest.AGENT));
+        assertTrue(command.contains("com.paicli.eval.PublicBenchmarkAgentRunner$SolveBootstrap"));assertFalse(String.join(" ",command).contains("API_KEY"));
+        assertFalse(Files.exists(workspace.resolve("trial")));
+    }
+    @Test void solvePrepareRejectsTagCredentialAndWrongDigest()throws Exception {
+        var f=PublicBenchmarkMainTest.fixture(temp.resolve("solve-reject"));var workspace=Files.createDirectory(temp.resolve("reject-workspace"));
+        var original=PublicBenchmarkModelBrokerTest.solveRequest(f,workspace);
+        for(var invalid:List.of(new PublicBenchmarkAgentRunner.SolveRequest(f.inputFile(),workspace,"mutable:tag",original.timeout(),original.limits(),Map.of(),original.session(),original.identity(),original.inputDigest()),
+                new PublicBenchmarkAgentRunner.SolveRequest(f.inputFile(),workspace,original.imageId(),original.timeout(),original.limits(),Map.of("GLM_API_KEY","synthetic"),original.session(),original.identity(),original.inputDigest()),
+                new PublicBenchmarkAgentRunner.SolveRequest(f.inputFile(),workspace,original.imageId(),original.timeout(),original.limits(),Map.of(),original.session(),original.identity(),"0".repeat(64))))
+            assertEquals("public_solve_prepare_rejected",assertThrows(IllegalArgumentException.class,()->PublicBenchmarkAgentRunner.prepareSolveCreate(invalid)).getMessage());
+    }}

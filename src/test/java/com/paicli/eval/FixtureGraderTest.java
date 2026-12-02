@@ -13,8 +13,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FixtureGraderTest {
     private static final Path ROOT = Path.of("").toAbsolutePath();
-    private static final Path TRUSTED = ROOT.resolve("evaluation/fixtures/tiny-java");
-    private static final Path HIDDEN = ROOT.resolve("evaluation/graders/tiny-java/AdderHiddenTest.java");
+    private static final Path TRUSTED = ROOT.resolve("evaluation/suites/coding/fixtures/tiny-java");
+    private static final Path HIDDEN = ROOT.resolve("evaluation/suites/coding/graders/tiny-java/AdderHiddenTest.java");
     private static final Path WORK = ROOT.resolve("target/eval-stage-1a");
     private static final FixtureGrader GRADER = new FixtureGrader();
 

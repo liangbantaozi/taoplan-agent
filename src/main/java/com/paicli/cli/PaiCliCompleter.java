@@ -49,6 +49,7 @@ final class PaiCliCompleter implements Completer {
         String input = line.line() == null ? "" : line.line();
         if (completeModel(input, candidates)
                 || completeConfig(input, candidates)
+                || completeReview(input, candidates)
                 || completeMcp(input, candidates)
                 || completeSkill(input, candidates)
                 || completeTask(input, candidates)
@@ -218,6 +219,21 @@ final class PaiCliCompleter implements Completer {
         addMatching(candidates, "快照", payload,
                 option("status", "查看 Side-Git 快照状态"),
                 option("clean", "清理当前项目快照"));
+        return true;
+    }
+
+    private boolean completeReview(String input, List<Candidate> candidates) {
+        if (!input.equalsIgnoreCase("/review") && !input.regionMatches(true, 0, "/review ", 0, 8)) {
+            return false;
+        }
+        String payload = input.length() <= 8 ? "" : input.substring(8);
+        String[] parts = payload.trim().isEmpty() ? new String[0] : payload.trim().split("\\s+");
+        if (parts.length <= 1 && !payload.endsWith(" ")) {
+            addMatching(candidates, "代码审查", payload,
+                    option("--staged", "仅审查 Git 暂存区变更"),
+                    option("--base ", "按分支对比审查 <ref>...HEAD 变更", "--base <ref>"),
+                    option("--patch ", "审查项目内指定 .diff/.patch 补丁文件", "--patch <path>"));
+        }
         return true;
     }
 

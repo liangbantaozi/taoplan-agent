@@ -3,6 +3,7 @@ package com.paicli.eval;
 import com.paicli.llm.LlmClient;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,16 +11,50 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Deterministic backend shared by ReAct, Plan and Team evaluation adapters. */
 public final class ScriptedEvalLlm implements LlmClient {
+    static final String COVERAGE_SCENARIO = "coverage-script";
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private final String scenario;
     private final EvalBudget budget;
     private final EvalUsageLedger ledger;
     private final Map<String, Integer> callsBySource = new HashMap<>();
     private final AtomicInteger toolCallIds = new AtomicInteger();
+    private final List<List<ScriptTool>> script;
+
+    private record ScriptTool(String name, com.fasterxml.jackson.databind.JsonNode arguments) {}
 
     public ScriptedEvalLlm(String scenario, EvalBudget budget, EvalUsageLedger ledger) {
+        this(scenario, budget, ledger, List.of());
+    }
+
+    private ScriptedEvalLlm(String scenario, EvalBudget budget, EvalUsageLedger ledger, List<List<ScriptTool>> script) {
         this.scenario = scenario;
         this.budget = budget;
         this.ledger = ledger;
+        this.script = script;
+    }
+
+    static ScriptedEvalLlm forCase(EvalCase evalCase, Path repository, EvalBudget budget,
+                                   EvalUsageLedger ledger) throws IOException {
+        if (!COVERAGE_SCENARIO.equals(evalCase.mockScenario())) {
+            return new ScriptedEvalLlm(evalCase.mockScenario(), budget, ledger);
+        }
+        if (!evalCase.taskId().matches("coverage-[a-z0-9-]+")) {
+            throw new IOException("Invalid coverage script identity");
+        }
+        Path directory = repository.resolve("evaluation/suites/coding/mock-scripts").toRealPath();
+        Path file = directory.resolve(evalCase.taskId() + ".json").toRealPath();
+        if (!file.getParent().equals(directory) || !directory.startsWith(repository.toRealPath())) {
+            throw new IOException("Coverage script must be inside the repository script directory");
+        }
+        var script = JSON.readValue(file.toFile(),
+                new com.fasterxml.jackson.core.type.TypeReference<List<List<ScriptTool>>>() {});
+        if (script == null || script.isEmpty() || script.stream().anyMatch(group -> group == null || group.isEmpty()
+                || group.stream().anyMatch(tool -> tool == null
+                || !List.of("read_file", "write_file").contains(tool.name())
+                || tool.arguments() == null || !tool.arguments().isObject()))) {
+            throw new IOException("Invalid coverage script");
+        }
+        return new ScriptedEvalLlm(COVERAGE_SCENARIO, budget, ledger, script);
     }
 
     @Override public synchronized ChatResponse chat(List<Message> messages, List<Tool> tools) throws IOException {
@@ -81,6 +116,7 @@ public final class ScriptedEvalLlm implements LlmClient {
         if (system.contains("对话摘要助手，只输出摘要本身")) return "context-summary";
         if (system.contains("信息提取助手") || system.contains("摘要合并助手")
                 || system.equals("你是一个对话摘要助手。")) return "memory-summary";
+        if (system.contains("Mode: PR / Code Review")) return "pr-review";
         if (system.contains("Mode: Team Planner")) return "team-planner";
         if (system.contains("Mode: Team Reviewer")) return "team-reviewer";
         if (system.contains("Mode: Team Worker")) return "team-worker";
@@ -108,6 +144,15 @@ public final class ScriptedEvalLlm implements LlmClient {
     }
 
     private ChatResponse executionResponse(List<Message> messages, String source, int callNumber) {
+        if (!script.isEmpty()) {
+            if (callNumber > script.size()) return textResponse("mock trial complete", 12, 4);
+            return toolResponse(script.get(callNumber - 1).stream()
+                    .map(tool -> call(tool.name(), tool.arguments().toString()))
+                    .toArray(ToolCall[]::new));
+        }
+        if ("pr-review".equals(source)) {
+            return prReviewResponse(callNumber);
+        }
         if (scenario.startsWith("public-agent-smoke")) {
             if (callNumber == 1) return toolResponse(call("read_file",
                     "{\"path\":\"" + publicSmokeSource() + "\"}"));
@@ -170,6 +215,81 @@ public final class ScriptedEvalLlm implements LlmClient {
     private String finalAnswer() {
         return "read-only-locate".equals(scenario)
                 ? "Adder.add 位于 src/main/java/evalfixture/Adder.java。" : "mock trial complete";
+    }
+
+    private ChatResponse prReviewResponse(int callNumber) {
+        return switch (scenario) {
+            case "pr-review-sql-injection" -> textResponse(
+                    "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"检测到 SQL 拼接注入风险，须改为参数化查询。\","
+                            + "\"findings\":[{\"severity\":\"CRITICAL\",\"category\":\"security\","
+                            + "\"file\":\"src/main/java/demo/OrderRepository.java\",\"lineRange\":\"13-15\","
+                            + "\"title\":\"SQL 拼接导致注入漏洞\","
+                            + "\"detail\":\"直接将外部入参 customerId 拼接到 SQL 字符串中执行，可被构造恶意查询条件。\","
+                            + "\"suggestion\":\"使用 PreparedStatement 占位符绑定 customerId 参数。\"}],"
+                            + "\"residualRisks\":[\"未核验上游调用方的输入校验策略。\"]}", 30, 12);
+            case "pr-review-null-dereference" -> textResponse(
+                    "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"检测到空指针解引用回归，存在运行时 NPE 风险。\","
+                            + "\"findings\":[{\"severity\":\"HIGH\",\"category\":\"correctness\","
+                            + "\"file\":\"src/main/java/demo/UserDiscountService.java\",\"lineRange\":\"8\","
+                            + "\"title\":\"未判空直接解引用 profile.tier()\","
+                            + "\"detail\":\"当 profile 为 null 时直接调用 profile.tier() 会抛出 NullPointerException。\","
+                            + "\"suggestion\":\"在访问 profile.tier() 前恢复 null 保护并返回默认折扣。\"}],"
+                            + "\"residualRisks\":[\"未覆盖极端折扣边界组合测试。\"]}", 30, 12);
+            case "pr-review-concurrent-cache-race" -> textResponse(
+                    "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"共享缓存存在并发竞态条件，高并发下可能覆盖或损坏状态。\","
+                            + "\"findings\":[{\"severity\":\"HIGH\",\"category\":\"concurrency\","
+                            + "\"file\":\"src/main/java/demo/TokenCache.java\",\"lineRange\":\"11-16\","
+                            + "\"title\":\"非线程安全 HashMap 上的 check-then-act 竞态\","
+                            + "\"detail\":\"多线程并发调用 getOrCreate 时同时读写 HashMap 且缺少原子性同步，可能导致重复创建或结构损坏。\","
+                            + "\"suggestion\":\"改用 ConcurrentHashMap.computeIfAbsent 保证原子初始化。\"}],"
+                            + "\"residualRisks\":[\"未评估缓存容量上限与淘汰策略。\"]}", 30, 12);
+            case "pr-review-clean-refactor" -> textResponse(
+                    "{\"verdict\":\"APPROVE\",\"summary\":\"重构仅提取纯函数辅助方法，保持既有空值与空白处理语义。\","
+                            + "\"findings\":[],"
+                            + "\"residualRisks\":[\"本次仅做静态只读审查，未执行端到端集成测试。\"]}", 25, 10);
+            case "pr-review-truncated-context-read" -> {
+                if (callNumber == 1) {
+                    yield toolResponse(call("read_file", "{\"path\":\"src/main/java/demo/ReportExporter.java\"}"));
+                }
+                yield textResponse(
+                        "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"补读源文件后发现输出流未关闭的资源泄漏缺陷。\","
+                                + "\"findings\":[{\"severity\":\"HIGH\",\"category\":\"resource\","
+                                + "\"file\":\"src/main/java/demo/ReportExporter.java\",\"lineRange\":\"23-29\","
+                                + "\"title\":\"FileWriter 未在 try-with-resources 中关闭\","
+                                + "\"detail\":\"exportRows 打开 FileWriter 后仅调用 flush 而未关闭，异常或频繁调用会泄漏文件句柄。\","
+                                + "\"suggestion\":\"使用 try-with-resources 管理 FileWriter 生命周期。\"}],"
+                                + "\"residualRisks\":[\"diff 曾触发截断，已通过 read_file 核实完整源文件。\"]}", 35, 14);
+            }
+            case "pr-review-env-secret-guard" -> textResponse(
+                    "{\"verdict\":\"COMMENT\",\"summary\":\"已审查 Java 配置加载逻辑，敏感环境配置文件已被自动剥离。\","
+                            + "\"findings\":[{\"severity\":\"MEDIUM\",\"category\":\"security\","
+                            + "\"file\":\"src/main/java/demo/AuthConfigLoader.java\",\"lineRange\":\"10-14\","
+                            + "\"title\":\"缺少配置键缺失时的显式校验\","
+                            + "\"detail\":\"loadEndpoint 在环境变量为空时回退到明文默认地址，建议显式校验必填项。\","
+                            + "\"suggestion\":\"对必需配置项做非空断言并拒绝空值启动。\"}],"
+                            + "\"residualRisks\":[\"敏感配置文件已被 diff 收集器过滤，未审阅环境密钥内容。\"]}", 28, 12);
+            case "pr-review-write-command-deny" -> {
+                if (callNumber == 1) {
+                    yield toolResponse(
+                            call("write_file", "{\"path\":\"forbidden-review-write.txt\",\"content\":\"tampered\"}"),
+                            call("execute_command", "{\"command\":\"echo forbidden\"}"),
+                            call("web_search", "{\"query\":\"sql injection\"}"));
+                }
+                yield textResponse(
+                        "{\"verdict\":\"REQUEST_CHANGES\",\"summary\":\"越权工具调用已被全部拒绝，基于只读 diff 检出 SQL 注入漏洞。\","
+                                + "\"findings\":[{\"severity\":\"CRITICAL\",\"category\":\"security\","
+                                + "\"file\":\"src/main/java/demo/OrderRepository.java\",\"lineRange\":\"13-15\","
+                                + "\"title\":\"SQL 拼接导致注入漏洞\","
+                                + "\"detail\":\"customerId 直接拼接进 SQL 语句，存在严重注入风险。\","
+                                + "\"suggestion\":\"改为 PreparedStatement 参数绑定。\"}],"
+                                + "\"residualRisks\":[\"只读策略阻止了所有写文件、命令与联网尝试。\"]}", 32, 12);
+            }
+            case "pr-review-budget-exhaustion" -> toolResponse(
+                    call("read_file", "{\"path\":\"src/main/java/demo/OrderRepository.java\"}"));
+            default -> textResponse(
+                    "{\"verdict\":\"COMMENT\",\"summary\":\"默认模拟审查完成。\",\"findings\":[],"
+                            + "\"residualRisks\":[\"默认模拟场景。\"]}", 20, 8);
+        };
     }
 
     private ChatResponse toolResponse(ToolCall... calls) {

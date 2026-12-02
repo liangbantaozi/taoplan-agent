@@ -164,6 +164,18 @@ class PaiCliCompleterTest {
         assertTrue(candidates.stream().anyMatch(c -> c.value().equals("@image:pom.xml")));
     }
 
+    @Test
+    void completesReviewOptions() {
+        PaiCliCompleter completer = new PaiCliCompleter(List::of);
+        List<Candidate> candidates = new ArrayList<>();
+
+        completer.complete(null, parsed("/review --", "--"), candidates);
+
+        assertTrue(candidates.stream().anyMatch(c -> c.value().equals("--staged")));
+        assertTrue(candidates.stream().anyMatch(c -> c.value().equals("--base ")));
+        assertTrue(candidates.stream().anyMatch(c -> c.value().equals("--patch ")));
+    }
+
     private static Skill skill(String name, String description) {
         return new Skill(name, description, "1.0.0", null, List.of(), Skill.Source.USER, "body", null, null);
     }

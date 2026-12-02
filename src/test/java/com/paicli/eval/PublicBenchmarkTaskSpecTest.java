@@ -16,6 +16,13 @@ class PublicBenchmarkTaskSpecTest {
     @TempDir Path temp;
     static final ObjectMapper JSON = new ObjectMapper();
 
+    @Test void javaParserPartialClassCannotPass() {
+        var spec = synthetic(PublicBenchmarkTaskSpec.catalog().get(1), "NodeTest", "NodePositionTest");
+        String partial = xmlReport("com.github.javaparser.ast.NodeTest", "findNodeByRange", "pass")
+                + xmlReport("com.github.javaparser.ast.NodePositionTest", "packageProtectedClassShouldHavePositionSet", "pass");
+        assertFalse(spec.grade(partial, 0, false).complete(), "two real methods cannot stand in for 25 methods");
+    }
+
     @Test void catalogPinsFiveIdentitiesButNewTasksCannotRunWithoutPreparation() throws Exception {
         assertEquals(5, PublicBenchmarkTaskSpec.catalog().size());
         for (var id : PublicBenchmarkTaskSpec.catalog()) {
@@ -81,7 +88,8 @@ class PublicBenchmarkTaskSpecTest {
         String output = xmlReport("com.example.NodeTest", "one", "pass")
                 + xmlReport("com.example.NodeTest", "two", "pass")
                 + xmlReport("com.example.NodePositionTest", "one", "pass");
-        assertTrue(classes.grade(output, 0, false).passed());
+        assertFalse(classes.grade(output, 0, false).complete());
+        assertTrue(classes.grade(javaParserReports(false), 0, false).passed());
         var methods = synthetic(id, "NodeTest#one", "NodePositionTest#one");
         assertTrue(methods.grade(output, 0, false).passed());
         assertFalse(classes.grade(output + xmlReport("com.example.NodeTest", "three", "fail"), 1, false).passed());
@@ -96,20 +104,70 @@ class PublicBenchmarkTaskSpecTest {
         var gradle = synthetic(PublicBenchmarkTaskSpec.catalog().get(4), "p.SwitchTest > race", "p.SwitchTest > normal");
         assertTrue(gradle.grade(xmlReport("p.SwitchTest", "race", "pass") + xmlReport("p.SwitchTest", "normal", "pass"), 0, false).passed());
         assertFalse(gradle.grade("p.SwitchTest > race PASSED\nBUILD SUCCESS\n", 0, false).complete());
-        assertTrue(ant.testScript().contains("<formatter type=\"xml\"/>"));
+        String antScript = ant.testScript();
+        var encoded = java.util.regex.Pattern.compile("printf '%s' '([A-Za-z0-9+/=]+)' \\| base64 -d").matcher(antScript);
+        assertTrue(encoded.find());
+        String antXml = new String(java.util.Base64.getDecoder().decode(encoded.group(1)), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(antXml.contains("<formatter type=\"xml\"/>"));
+        assertTrue(antXml.contains("<test name=\"lombok.transform.TestWithDelombok\""));
+        assertFalse(antScript.contains("<project"));
         assertTrue(gradle.testScript().contains("--offline --no-daemon --rerun-tasks"));
         assertFalse(gradle.testScript().contains("rm "));
     }
 
     @Test void mavenClassSelectorIncludesFailuresInNestedJunitClasses() {
         var classes = synthetic(PublicBenchmarkTaskSpec.catalog().get(1), "NodeTest", "NodePositionTest");
-        String output = xmlReport("com.github.javaparser.ast.NodeTest$IteratorTest", "broken", "fail")
-                + xmlReport("com.github.javaparser.ast.NodeTest$OtherTest", "normal", "pass")
-                + xmlReport("com.github.javaparser.ast.NodePositionTest", "position", "pass");
+        String output = javaParserReports(true);
         assertTrue(classes.grade(output, 1, true).passed());
         assertFalse(classes.grade(output, 0, false).passed());
         assertFalse(classes.grade(xmlReport("other.NotNodeTest", "broken", "fail")
                 + xmlReport("p.NodePositionTest", "position", "pass"), 1, true).complete());
+    }
+
+    @Test void frozenJavaParserClassesRequireEveryMethodAndNestedClassExactlyOnce() {
+        var classes = synthetic(PublicBenchmarkTaskSpec.catalog().get(1), "NodeTest", "NodePositionTest");
+        var qualified = synthetic(PublicBenchmarkTaskSpec.catalog().get(1),
+                "com.github.javaparser.ast.NodeTest", "com.github.javaparser.ast.NodePositionTest");
+        assertTrue(qualified.grade(javaParserReports(false), 0, false).passed());
+        for (String id : javaParserTestIds()) {
+            String[] parts = id.split("#");
+            String report = xmlReport(parts[0], parts[1], "pass");
+            String full = javaParserReports(false);
+            assertFalse(classes.grade(full.replace(report, ""), 0, false).complete(), "missing " + id);
+            assertFalse(classes.grade(full + report, 0, false).complete(), "duplicate " + id);
+            assertFalse(classes.grade(full.replace(report, xmlReport(parts[0], parts[1], "skip")), 0, false).complete(), "skipped " + id);
+            assertFalse(classes.grade(full.replace(report, xmlReport(parts[0], "forgedMethod", "pass")), 0, false).complete(), "forged " + id);
+        }
+        String withoutNested = javaParserTestIds().stream().filter(id -> !id.contains("$"))
+                .map(id -> { String[] p = id.split("#"); return xmlReport(p[0], p[1], "pass"); })
+                .collect(java.util.stream.Collectors.joining());
+        assertFalse(classes.grade(withoutNested, 0, false).complete());
+        String wrongPackage = javaParserTestIds().stream().map(id -> {
+            String[] p = id.split("#"); return xmlReport(p[0].replace("com.github.javaparser.ast.", "wrong.package."), p[1], "pass");
+        }).collect(java.util.stream.Collectors.joining());
+        assertFalse(classes.grade(wrongPackage, 0, false).complete());
+        assertFalse(classes.grade(javaParserReports(false) + xmlReport("unknown.OtherTest", "extra", "pass"), 0, false).complete());
+        assertFalse(classes.grade(javaParserReports(false) + xmlReport("com.github.javaparser.ast.NodeTest$UnknownNested", "extra", "pass"), 0, false).complete());
+        assertFalse(synthetic(PublicBenchmarkTaskSpec.catalog().get(1), "UnknownTest", "NodePositionTest")
+                .grade(xmlReport("p.UnknownTest", "one", "fail") + javaParserReports(false), 1, true).complete());
+    }
+
+    @Test void missingFailingNestedMethodCannotTurnBaselineIntoValidControl() {
+        var classes = synthetic(PublicBenchmarkTaskSpec.catalog().get(1), "NodeTest", "NodePositionTest");
+        String failed = xmlReport("com.github.javaparser.ast.NodeTest$PostOrderIteratorTest", "rootHasChild", "fail");
+        assertTrue(classes.grade(javaParserReports(true), 1, true).passed());
+        assertFalse(classes.grade(javaParserReports(true).replace(failed, ""), 1, true).complete());
+    }
+
+    @Test void methodSelectorsKeepSingleMethodAndNestedExactClassBehavior() {
+        var methods = synthetic(PublicBenchmarkTaskSpec.catalog().get(1),
+                "NodeTest$PostOrderIteratorTest#rootHasChild", "NodePositionTest#packageProtectedClassShouldHavePositionSet");
+        String partial = xmlReport("com.github.javaparser.ast.NodeTest$PostOrderIteratorTest", "rootHasChild", "pass")
+                + xmlReport("com.github.javaparser.ast.NodePositionTest", "packageProtectedClassShouldHavePositionSet", "pass");
+        assertTrue(methods.grade(partial, 0, false).passed());
+        String wrongNested = xmlReport("com.github.javaparser.ast.NodeTest$PreOrderIteratorTest", "rootHasChild", "pass")
+                + xmlReport("com.github.javaparser.ast.NodePositionTest", "packageProtectedClassShouldHavePositionSet", "pass");
+        assertFalse(methods.grade(wrongNested, 0, false).complete());
     }
 
     @Test void allThreeControlsBindCurrentSpecAndVerifierImage() throws Exception {
@@ -135,10 +193,73 @@ class PublicBenchmarkTaskSpecTest {
         assertThrows(IllegalArgumentException.class, () -> spec.requireAgentControls(imageId));
     }
 
+    @Test void preparedGsonTaskRequiresAllThreeControlsWhileUnpreparedPilotKeepsLegacyFallback() throws Exception {
+        String imageId = "sha256:" + "9".repeat(64);
+        Path legacyDir = Files.createDirectory(temp.resolve("gson-legacy"));
+        writeIdentity(legacyDir, PublicBenchmarkTaskSpec.catalog().get(0));
+        PublicBenchmarkTaskSpec legacySpec = PublicBenchmarkTaskSpec.load(legacyDir);
+        assertEquals("legacy-pilot-selectors", legacySpec.testsSha256());
+        assertDoesNotThrow(() -> legacySpec.requireAgentControls(imageId));
+
+        Path preparedGsonDir = Files.createDirectories(temp.resolve("gson-prepared"));
+        writeIdentity(preparedGsonDir, PublicBenchmarkTaskSpec.catalog().get(0));
+        byte[] gsonTests = JSON.writeValueAsBytes(Map.of(
+                "FAIL_TO_PASS", List.of(
+                        "com.google.gson.GsonBuilderTest#testRegisterTypeAdapterForObjectAndJsonElements",
+                        "com.google.gson.GsonBuilderTest#testRegisterTypeHierarchyAdapterJsonElements"),
+                "PASS_TO_PASS", List.of(
+                        "com.google.gson.GsonBuilderTest#testModificationAfterCreate")));
+        Files.write(preparedGsonDir.resolve("tests.json"), gsonTests);
+        var prep = new LinkedHashMap<String, Object>();
+        prep.put("schemaVersion", "public-task-preparation-v1");
+        prep.put("instanceId", "google__gson-2479");
+        prep.put("repo", "google/gson");
+        prep.put("baseCommit", "4dfae77af3d543bea2782f85a154cc070290f086");
+        prep.put("disposition", "accepted-offline-mock");
+        prep.put("productionRoots", List.of("gson/src/main/java/"));
+        prep.put("smokeSource", "gson/src/main/java/com/google/gson/GsonBuilder.java");
+        prep.put("testsSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(gsonTests)));
+        prep.put("baselineResult", "");
+        prep.put("goldResult", "");
+        prep.put("candidateControlResult", "");
+        JSON.writeValue(preparedGsonDir.resolve(PublicBenchmarkTaskSpec.PREPARATION_FILE).toFile(), prep);
+
+        PublicBenchmarkTaskSpec unboundGson = PublicBenchmarkTaskSpec.load(preparedGsonDir);
+        assertNotEquals("legacy-pilot-selectors", unboundGson.testsSha256());
+        assertThrows(IllegalArgumentException.class, () -> unboundGson.requireAgentControls(imageId),
+                "Prepared Gson task copy with unbound empty controls must fail closed");
+    }
+
     static PublicBenchmarkTaskSpec synthetic(PublicBenchmarkTaskSpec.Identity id, String fail, String pass) {
         return new PublicBenchmarkTaskSpec(id, List.of("src/main/java/"), "src/main/java/Fixture.java",
                 List.of(new PublicBenchmarkTaskSpec.Selector(fail, true), new PublicBenchmarkTaskSpec.Selector(pass, false)),
                 null, null, null, "synthetic-only");
+    }
+
+    // Independent fixture from pinned source annotations and the reviewed test patch, not grader output.
+    static List<String> javaParserTestIds() {
+        String[] direct = {"removeOrphanCommentPositiveCase", "removeOrphanCommentNegativeCase",
+                "hasJavaDocCommentPositiveCaseWithSetJavaDocComment", "hasJavaDocCommentPositiveCaseWithSetComment",
+                "hasJavaDocCommentNegativeCaseNoComment", "hasJavaDocCommentNegativeCaseLineComment",
+                "hasJavaDocCommentNegativeCaseBlockComment", "findCompilationUnitOfCommentNode",
+                "findCompilationUnitOfOrphanCommentNode", "removeAllOnRequiredProperty",
+                "removingTheSecondOfAListOfIdenticalStatementsDoesNotMessUpTheParents", "findNodeByRange"};
+        List<String> ids = new ArrayList<>();
+        for (String method : direct) ids.add("com.github.javaparser.ast.NodeTest#" + method);
+        for (String nested : List.of("PreOrderIteratorTest", "PostOrderIteratorTest")) {
+            for (String method : List.of("rootHasNoChild", "rootHasChild", "astHasMultipleLeafs"))
+                ids.add("com.github.javaparser.ast.NodeTest$" + nested + "#" + method);
+        }
+        for (String kind : List.of("Class", "Interface", "Enum", "Annotation", "Field", "Method", "Constructor"))
+            ids.add("com.github.javaparser.ast.NodePositionTest#packageProtected" + kind + "ShouldHavePositionSet");
+        return List.copyOf(ids);
+    }
+
+    static String javaParserReports(boolean baseline) {
+        return javaParserTestIds().stream().map(id -> {
+            String[] parts = id.split("#");
+            return xmlReport(parts[0], parts[1], baseline && id.endsWith("PostOrderIteratorTest#rootHasChild") ? "fail" : "pass");
+        }).collect(java.util.stream.Collectors.joining());
     }
 
     static void writeIdentity(Path task, PublicBenchmarkTaskSpec.Identity id) throws Exception {

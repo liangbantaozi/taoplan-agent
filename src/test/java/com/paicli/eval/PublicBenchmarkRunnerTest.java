@@ -18,6 +18,38 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PublicBenchmarkRunnerTest {
     @TempDir Path temp;
 
+    @Test void javaParserIncompleteClassReportsAreInfrastructureErrors() throws Exception {
+        Path task = PublicBenchmarkTaskSpecTest.prepared(temp.resolve("javaparser-partial"), PublicBenchmarkTaskSpec.catalog().get(1));
+        Files.writeString(task.resolve("gold.patch"), "gold");
+        Files.writeString(task.resolve("test.patch"), "test");
+        String partial = PublicBenchmarkTaskSpecTest.xmlReport("com.github.javaparser.ast.NodeTest", "findNodeByRange", "pass")
+                + PublicBenchmarkTaskSpecTest.xmlReport("com.github.javaparser.ast.NodePositionTest", "packageProtectedClassShouldHavePositionSet", "pass");
+        var runner = mockRunner((command, timeout, name) -> new PublicBenchmarkRunner.CommandResult(0, false, partial));
+        var result = runner.run(task, temp.resolve("partial-work"), "image", Duration.ofSeconds(5), 1024 * 1024);
+        assertEquals(EvalResult.RunStatus.ERROR, result.runStatus());
+        assertEquals(EvalResult.EvalVerdict.NOT_EVALUATED, result.evalVerdict());
+        assertEquals(EvalResult.ErrorCategory.INFRA_ERROR, result.errorCategory());
+        assertTrue(result.reason().contains("frozen class test identities"));
+    }
+
+    @Test void javaParserFullReportsKeepBaselineControlAndCandidateVerdictsSeparate() throws Exception {
+        Path task = PublicBenchmarkTaskSpecTest.prepared(temp.resolve("javaparser-full"), PublicBenchmarkTaskSpec.catalog().get(1));
+        Files.writeString(task.resolve("gold.patch"), "gold");
+        Files.writeString(task.resolve("test.patch"), "test");
+        var passing = mockRunner((command, timeout, name) ->
+                new PublicBenchmarkRunner.CommandResult(0, false, PublicBenchmarkTaskSpecTest.javaParserReports(false)));
+        assertEquals(EvalResult.EvalVerdict.PASS, passing.run(task, temp.resolve("full-gold"), "image", Duration.ofSeconds(5), 1024 * 1024).evalVerdict());
+        var failing = mockRunner((command, timeout, name) ->
+                new PublicBenchmarkRunner.CommandResult(1, false, PublicBenchmarkTaskSpecTest.javaParserReports(true)));
+        var baseline = failing.run(task, temp.resolve("full-baseline"), "image", Duration.ofSeconds(5), 1024 * 1024,
+                PublicBenchmarkRunner.Mode.BASELINE, null);
+        assertEquals(EvalResult.RunStatus.COMPLETED, baseline.runStatus());
+        assertEquals(EvalResult.EvalVerdict.PASS, baseline.evalVerdict());
+        var candidate = failing.run(task, temp.resolve("full-fail"), "image", Duration.ofSeconds(5), 1024 * 1024);
+        assertEquals(EvalResult.RunStatus.COMPLETED, candidate.runStatus());
+        assertEquals(EvalResult.EvalVerdict.FAIL, candidate.evalVerdict());
+    }
+
     @Test
     void goldControlRequiresThreeActuallyExecutedTests() throws Exception {
         Path task = taskDir();
@@ -147,6 +179,24 @@ class PublicBenchmarkRunnerTest {
         assertFalse(script.startsWith("set -e"));
         assertEquals(3, script.split("/usr/share/maven/bin/mvn", -1).length - 1);
         assertTrue(script.endsWith("exit $rc"));
+        assertEquals("256", command.get(command.indexOf("--pids-limit") + 1));
+    }
+
+    @Test
+    void gradleVerifierGetsLargerThreadBudgetOnly() throws Exception {
+        var gradle = PublicBenchmarkTaskSpecTest.synthetic(PublicBenchmarkTaskSpec.catalog().get(4),
+                "p.SwitchTest > race", "p.SwitchTest > normal");
+        var command = PublicBenchmarkRunner.dockerCommand(taskDir(), taskDir().resolve("gold.patch"),
+                "gradle-image", "taoplan-public-verifier-test", gradle);
+        assertEquals("512", command.get(command.indexOf("--pids-limit") + 1));
+        assertTrue(command.contains("none"));
+        for (int i = 1; i < 4; i++) {
+            var other = PublicBenchmarkTaskSpecTest.synthetic(PublicBenchmarkTaskSpec.catalog().get(i),
+                    i == 2 ? "a(p.T)" : "p.T#a", i == 2 ? "b(p.T)" : "p.T#b");
+            var otherCommand = PublicBenchmarkRunner.dockerCommand(taskDir(), taskDir().resolve("gold.patch"),
+                    "other-image", "taoplan-public-verifier-test", other);
+            assertEquals("256", otherCommand.get(otherCommand.indexOf("--pids-limit") + 1));
+        }
     }
 
     @Test

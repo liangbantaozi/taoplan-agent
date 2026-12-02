@@ -2,10 +2,13 @@ package com.paicli.prompt;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -75,6 +78,24 @@ class PromptAssemblerTest {
         assertFalse(prompt.contains("当需要操作文件、执行命令或创建项目时，请使用工具调用"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"\n", "\r\n"})
+    void projectBaseRespectsToolAvailabilityAcrossLineEndings(String newline) throws Exception {
+        String base = String.join(newline, "## Language", "language-marker", "## Tools", "tools-marker",
+                "## Tool Policy", "policy-marker", "## Browser Policy", "browser-marker");
+        Files.writeString(tempDir.resolve("base.md"), base);
+        PromptAssembler assembler = new PromptAssembler(new PromptRepository(null, tempDir));
+        String enabled = assembler.assemble(PromptMode.AGENT, PromptContext.builder().toolsEnabled(true).build());
+        assertTrue(enabled.startsWith(base));
+        assertFalse(enabled.contains("## Tool Availability"));
+
+        String disabled = assembler.assemble(PromptMode.AGENT, PromptContext.builder().toolsEnabled(false).build());
+        String expected = String.join(newline, "## Language", "language-marker", "", "## Browser Policy", "browser-marker");
+        assertEquals(expected, disabled.substring(0, disabled.indexOf("\n\n## Tool Availability")));
+        assertFalse(disabled.contains("tools-marker"));
+        assertFalse(disabled.contains("policy-marker"));
+    }
+
     @Test
     void teamPromptsPreserveTaskConstraintsAndRequireEvidenceBasedReview() {
         PromptAssembler assembler = PromptAssembler.createDefault();
@@ -86,6 +107,18 @@ class PromptAssemblerTest {
         assertTrue(workerPrompt.contains("不要调用 `execute_command`"));
         assertTrue(reviewerPrompt.contains("实际读取到的代码或工具结果"));
         assertTrue(reviewerPrompt.contains("必须 `approved=false`"));
+    }
+
+    @Test
+    void assemblesPrReviewModePromptWithReadOnlyContract() {
+        PromptAssembler assembler = PromptAssembler.createDefault();
+
+        String prReviewPrompt = assembler.assemble(PromptMode.PR_REVIEW, PromptContext.empty());
+
+        assertTrue(prReviewPrompt.contains("## Language"));
+        assertTrue(prReviewPrompt.contains("PR_REVIEWER"));
+        assertTrue(prReviewPrompt.contains("REQUEST_CHANGES"));
+        assertTrue(prReviewPrompt.contains("\"findings\""));
     }
 
     @Test

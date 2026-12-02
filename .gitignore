@@ -35,3 +35,14 @@ target/
 Thumbs.db
 /reports
 temp_articles.json
+
+# Local recovery snapshots and personal/demo artifacts; never publication inputs
+/backups/
+__pycache__/
+*.py[cod]
+/demo/
+/demo-deepseek/
+/demo-plan/
+/demo-step/
+/javawork/
+/ppt/

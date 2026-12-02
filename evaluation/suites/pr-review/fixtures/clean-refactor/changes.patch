@@ -1,0 +1,16 @@
+diff --git a/src/main/java/demo/StringSanitizer.java b/src/main/java/demo/StringSanitizer.java
+index 7777777..8888888 100644
+--- a/src/main/java/demo/StringSanitizer.java
++++ b/src/main/java/demo/StringSanitizer.java
+@@ -8,6 +8,10 @@ public final class StringSanitizer {
+         if (input == null) {
+             return "";
+         }
+-        return input.trim().replaceAll("\\s+", " ");
++        return collapseWhitespace(input.trim());
++    }
++
++    private static String collapseWhitespace(String trimmed) {
++        return trimmed.replaceAll("\\s+", " ");
+     }
+ }

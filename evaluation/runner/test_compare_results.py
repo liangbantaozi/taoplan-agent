@@ -44,6 +44,39 @@ class ComparisonTest(unittest.TestCase):
             b["identity"][key] = "different"
             self.assertEqual("incompatible", compare.compare(a, b)["status"], key)
 
+    def test_mock_cannot_be_labeled_live(self):
+        mismatch = report()
+        mismatch["backend"] = "live"
+        self.assertEqual("incompatible", compare.compare(mismatch, mismatch)["status"])
+        spoof = report()
+        spoof["identity"]["backend"] = "live"
+        self.assertEqual("incompatible", compare.compare(spoof, spoof)["status"])
+        live = report()
+        live["identity"].update(backend="live", provider="glm", model="glm-4.5-air",
+                                liveEvidencePolicy={"version": "no-payload-v1", "logbackConfigurationSha256": "a" * 64})
+        self.assertEqual("ok", compare.compare(live, live)["status"])
+
+    def test_mock_script_grader_and_manifest_hashes_are_control_variables(self):
+        baseline = report()
+        baseline["identity"]["cases"][0].update(taskId="coverage-controls", grader="coverage-runtime", mockScriptSha256="a" * 64,
+                                                 graderImplementationSha256="b" * 64)
+        baseline["trials"][0]["taskId"] = "coverage-controls"
+        baseline["identity"]["codingManifest"] = {"datasetVersion": "4.0", "sha256": "c" * 64}
+        self.assertEqual("ok", compare.compare(baseline, baseline)["status"])
+        for field in ("mockScriptSha256", "graderImplementationSha256"):
+            candidate = copy.deepcopy(baseline)
+            candidate["identity"]["cases"][0][field] = "d" * 64
+            self.assertEqual("incompatible", compare.compare(baseline, candidate)["status"], field)
+        candidate = copy.deepcopy(baseline)
+        candidate["identity"].pop("codingManifest")
+        self.assertEqual("incompatible", compare.compare(candidate, baseline)["status"])
+        self.assertEqual("incompatible", compare.compare(baseline, candidate)["status"])
+        missing_script = copy.deepcopy(baseline)
+        del missing_script["identity"]["cases"][0]["mockScriptSha256"]
+        result = compare.compare(missing_script, missing_script)
+        self.assertEqual("incompatible", result["status"])
+        self.assertIn("baseline: missing coverage mock script identity", result["reasons"])
+
     def test_old_missing_duplicate_and_missing_metrics(self):
         variants = [{"schemaVersion": "2.1"}]
         for mutation in (lambda r: r["trials"].clear(), lambda r: r["trials"].append(copy.deepcopy(r["trials"][0])),
@@ -91,6 +124,20 @@ class ComparisonTest(unittest.TestCase):
         for key in ("infraError", "cancelledOrUnclassified", "notStarted", "notApplicable"):
             self.assertEqual(1, summary[key])
         self.assertIsNone(summary["tokens"])
+
+    def test_review_mode_report_validation_and_comparison(self):
+        a = report()
+        a["identity"]["modes"] = ["review"]
+        a["identity"]["cases"][0]["modes"] = ["review"]
+        a["trials"][0]["mode"] = "review"
+        a["trials"][0]["runStatus"] = "completed"
+        a["trials"][0]["errorCategory"] = None
+        b = copy.deepcopy(a)
+        b["identity"]["code"]["revision"] = "new"
+        res = compare.compare(a, b)
+        self.assertEqual("ok", res["status"])
+        self.assertIn("review", res["byMode"])
+        self.assertEqual(1.0, res["byMode"]["review"]["candidate"]["successRate"])
 
 
 if __name__ == "__main__":

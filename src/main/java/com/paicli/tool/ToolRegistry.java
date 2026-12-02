@@ -19,6 +19,7 @@ import com.paicli.policy.AuditLog;
 import com.paicli.policy.CommandGuard;
 import com.paicli.policy.PathGuard;
 import com.paicli.policy.PolicyException;
+import com.paicli.review.ReviewPathPolicy;
 import com.paicli.runtime.CancellationContext;
 import com.paicli.snapshot.RestoreResult;
 import com.paicli.snapshot.SnapshotService;
@@ -53,6 +54,7 @@ import java.util.function.Function;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import java.util.stream.Collectors;
 
 /**
  * 工具注册表 - 管理所有可用工具
@@ -64,6 +66,10 @@ public class ToolRegistry {
     private static final int MAX_PARALLEL_TOOLS = 4;
     private static final int MAX_COMMAND_OUTPUT_CHARS = 8_000;
     private static final int MAX_READ_FILE_LINES = 2_000;
+    private static final int DEFAULT_UNRANGED_READ_MAX_LINES = 400;
+    private static final int DEFAULT_UNRANGED_READ_MAX_CHARS = 32_768;
+    private static final int MAX_RANGED_READ_CHARS = 65_536;
+    private static final long MAX_LINE_COUNT_SCAN_BYTES = 10L * 1024L * 1024L;
     private static final int MAX_GREP_RESULTS = 200;
     private static final int MAX_GREP_CONTEXT_LINES = 5;
     private static final int DEFAULT_GREP_MAX_CHARS = 24_000;
@@ -243,20 +249,13 @@ public class ToolRegistry {
         // read_file 工具
         tools.put("read_file", new Tool(
                 "read_file",
-                "读取文件内容（仅限项目根目录之内）；可用 offset/limit 按行读取，避免把大文件整段塞进上下文",
+                "读取文件内容（仅限项目根目录之内）；省略 offset/limit 时在安全上限内读取全文，大文件自动截断并提示使用 offset/limit 分段读取",
                 createParameters(
                         new Param("path", "string", "文件路径", true),
-                        new Param("offset", "integer", "起始行号，1 表示第一行；省略时读取全文", false),
-                        new Param("limit", "integer", "最多读取多少行；省略时读取全文，最大 2000 行", false)
+                        new Param("offset", "integer", "起始行号，1 表示第一行；省略时在安全上限内读取全文", false),
+                        new Param("limit", "integer", "最多读取多少行；省略时在安全上限内读取全文，显式指定最大 2000 行", false)
                 ),
-                args -> {
-                    Path safe = pathGuard.resolveSafe(args.get("path"));
-                    try {
-                        return readFileForTool(safe, args);
-                    } catch (Exception e) {
-                        return "读取文件失败: " + e.getMessage();
-                    }
-                }
+                args -> readFile(args, false)
         ));
 
         // write_file 工具
@@ -308,24 +307,7 @@ public class ToolRegistry {
                 "list_dir",
                 "列出目录内容（仅限项目根目录之内）",
                 createParameters(new Param("path", "string", "目录路径", true)),
-                args -> {
-                    Path safe = pathGuard.resolveSafe(args.get("path"));
-                    try {
-                        File[] files = safe.toFile().listFiles();
-                        if (files == null) {
-                            return "目录为空或不存在";
-                        }
-                        StringBuilder sb = new StringBuilder("目录内容:\n");
-                        for (File f : files) {
-                            sb.append(f.isDirectory() ? "[D] " : "[F] ")
-                              .append(f.getName())
-                              .append("\n");
-                        }
-                        return sb.toString();
-                    } catch (Exception e) {
-                        return "列出目录失败: " + e.getMessage();
-                    }
-                }
+                args -> listDirectory(args, false)
         ));
 
         tools.put("glob_files", new Tool(
@@ -336,7 +318,7 @@ public class ToolRegistry {
                         new Param("path", "string", "搜索起始目录，默认 .", false),
                         new Param("max_results", "integer", "最多返回结果数，默认 50，上限 200", false)
                 ),
-                args -> globFiles(args)
+                args -> globFiles(args, false)
         ));
 
         tools.put("grep_code", new Tool(
@@ -353,8 +335,42 @@ public class ToolRegistry {
                         new Param("head_limit", "integer", "单个文件最多返回多少条命中，默认 20，上限 50", false),
                         new Param("max_chars", "integer", "单次工具结果字符预算，默认 24000，上限 60000", false)
                 ),
-                args -> grepCode(args)
+                args -> grepCode(args, false)
         ));
+    }
+
+    private String readFile(Map<String, String> args, boolean review) {
+        Path safe = resolveToolPath(args.get("path"), review);
+        try {
+            return readFileForTool(safe, args);
+        } catch (Exception e) {
+            return review ? "读取文件失败" : "读取文件失败: " + e.getMessage();
+        }
+    }
+
+    private String listDirectory(Map<String, String> args, boolean review) {
+        Path safe = resolveToolPath(args.get("path"), review);
+        try {
+            File[] files = safe.toFile().listFiles();
+            if (files == null) {
+                return "目录为空或不存在";
+            }
+            StringBuilder sb = new StringBuilder("目录内容:\n");
+            for (File file : files) {
+                Path target = review ? ReviewPathPolicy.resolveEntry(pathGuard.getRootPath(), file.toPath()) : file.toPath();
+                if (target == null) {
+                    continue;
+                }
+                sb.append(Files.isDirectory(target) ? "[D] " : "[F] ").append(file.getName()).append('\n');
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return review ? "列出目录失败" : "列出目录失败: " + e.getMessage();
+        }
+    }
+
+    private Path resolveToolPath(String input, boolean review) {
+        return review ? ReviewPathPolicy.resolveAllowed(pathGuard.getRootPath(), input) : pathGuard.resolveSafe(input);
     }
 
     private String readFileForTool(Path file, Map<String, String> args) throws IOException {
@@ -363,38 +379,239 @@ public class ToolRegistry {
         }
         boolean ranged = args.containsKey("offset") || args.containsKey("limit");
         if (!ranged) {
-            return "文件内容:\n" + Files.readString(file);
+            return readUnrangedFile(file);
+        }
+        return readRangedFile(file, args);
+    }
+
+    private String readUnrangedFile(Path file) throws IOException {
+        List<String> lines = new ArrayList<>();
+        StringBuilder rawContent = new StringBuilder();
+        boolean truncated = false;
+        boolean lastLineTruncated = false;
+
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            while (true) {
+                if (lines.size() >= DEFAULT_UNRANGED_READ_MAX_LINES) {
+                    if (reader.read() != -1) {
+                        truncated = true;
+                    }
+                    break;
+                }
+                int remainingChars = DEFAULT_UNRANGED_READ_MAX_CHARS - rawContent.length();
+                if (remainingChars <= 0) {
+                    if (reader.read() != -1) {
+                        truncated = true;
+                    }
+                    break;
+                }
+                ReadLineChunk chunk = readBoundedLine(reader, remainingChars);
+                if (chunk.eof()) {
+                    break;
+                }
+                if (chunk.hitCharCap()) {
+                    lines.add(chunk.text());
+                    truncated = true;
+                    lastLineTruncated = true;
+                    break;
+                }
+                int addedRawLen = chunk.text().length() + chunk.lineEnding().length();
+                if (rawContent.length() + addedRawLen > DEFAULT_UNRANGED_READ_MAX_CHARS) {
+                    lines.add(chunk.text());
+                    truncated = true;
+                    break;
+                }
+                lines.add(chunk.text());
+                rawContent.append(chunk.text()).append(chunk.lineEnding());
+            }
         }
 
-        int offset = Math.max(1, parseInt(args.get("offset"), 1));
-        int limit = Math.max(1, Math.min(parseInt(args.get("limit"), 200), MAX_READ_FILE_LINES));
-        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-        int total = lines.size();
-        if (offset > total) {
-            return "文件内容: " + file.getFileName() + " 共 " + total + " 行，offset 超出范围";
+        if (!truncated) {
+            return "文件内容:\n" + rawContent;
         }
 
-        int from = offset - 1;
-        int to = Math.min(from + limit, total);
+        int shownLines = lines.size();
+        int nextOffset = shownLines + 1;
         StringBuilder sb = new StringBuilder();
         sb.append("文件内容: ").append(file.getFileName())
-                .append(" (lines ").append(offset).append("-").append(to)
-                .append(" of ").append(total).append(")\n");
-        for (int i = from; i < to; i++) {
-            sb.append(String.format("%5d | %s%n", i + 1, lines.get(i)));
+                .append(" (lines 1-").append(shownLines)
+                .append("，已按默认上限截断)\n");
+        for (int i = 0; i < shownLines; i++) {
+            String lineText = lines.get(i);
+            if (lastLineTruncated && i == shownLines - 1) {
+                lineText = lineText + "...(当前行已截断)";
+            }
+            sb.append(String.format("%5d | %s%n", i + 1, lineText));
         }
-        if (to < total) {
+        sb.append("...(文件过大，已截断；请使用 offset=").append(nextOffset).append(" 和 limit 分段读取)");
+        return sb.toString().trim();
+    }
+
+    private String readRangedFile(Path file, Map<String, String> args) throws IOException {
+        int offset = Math.max(1, parseInt(args.get("offset"), 1));
+        int limit = Math.max(1, Math.min(parseInt(args.get("limit"), 200), MAX_READ_FILE_LINES));
+
+        List<String> selectedLines = new ArrayList<>();
+        int lineNo = 0;
+        int collectedChars = 0;
+        boolean truncatedByChars = false;
+        boolean lastLineTruncated = false;
+        boolean hasMoreLines = false;
+        int totalLines = -1;
+
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            while (lineNo < offset - 1) {
+                if (!skipLine(reader)) {
+                    return "文件内容: " + file.getFileName() + " 共 " + lineNo + " 行，offset 超出范围";
+                }
+                lineNo++;
+            }
+
+            while (selectedLines.size() < limit) {
+                int remainingChars = MAX_RANGED_READ_CHARS - collectedChars;
+                if (remainingChars <= 0) {
+                    if (reader.read() != -1) {
+                        hasMoreLines = true;
+                        truncatedByChars = true;
+                    }
+                    break;
+                }
+                ReadLineChunk chunk = readBoundedLine(reader, remainingChars);
+                if (chunk.eof()) {
+                    break;
+                }
+                lineNo++;
+                if (chunk.hitCharCap()) {
+                    selectedLines.add(chunk.text());
+                    truncatedByChars = true;
+                    lastLineTruncated = true;
+                    hasMoreLines = true;
+                    break;
+                }
+                selectedLines.add(chunk.text());
+                collectedChars += chunk.text().length() + 1;
+            }
+
+            if (selectedLines.isEmpty()) {
+                return "文件内容: " + file.getFileName() + " 共 " + lineNo + " 行，offset 超出范围";
+            }
+
+            if (!truncatedByChars) {
+                long fileSize = Files.size(file);
+                if (fileSize <= MAX_LINE_COUNT_SCAN_BYTES) {
+                    int total = lineNo;
+                    while (skipLine(reader)) {
+                        total++;
+                    }
+                    totalLines = total;
+                    hasMoreLines = total > lineNo;
+                } else {
+                    hasMoreLines = reader.read() != -1;
+                }
+            }
+        }
+
+        int to = offset + selectedLines.size() - 1;
+        StringBuilder sb = new StringBuilder();
+        sb.append("文件内容: ").append(file.getFileName())
+                .append(" (lines ").append(offset).append("-").append(to);
+        if (totalLines >= 0) {
+            sb.append(" of ").append(totalLines);
+        } else if (truncatedByChars) {
+            sb.append("，已按单次字符上限截断");
+        }
+        sb.append(")\n");
+        for (int i = 0; i < selectedLines.size(); i++) {
+            String lineText = selectedLines.get(i);
+            if (lastLineTruncated && i == selectedLines.size() - 1) {
+                lineText = lineText + "...(当前行已截断)";
+            }
+            sb.append(String.format("%5d | %s%n", offset + i, lineText));
+        }
+        if (truncatedByChars) {
+            sb.append("...(单次读取超过 ").append(MAX_RANGED_READ_CHARS)
+                    .append(" 字符上限已截断；请使用 offset=").append(to + 1)
+                    .append(" 和较小的 limit 继续读取)");
+        } else if (hasMoreLines) {
             sb.append("...(已截断，可用 offset=").append(to + 1).append(" 继续读取)");
         }
         return sb.toString().trim();
     }
 
-    private String globFiles(Map<String, String> args) {
+    private record ReadLineChunk(String text, String lineEnding, boolean hitCharCap, boolean eof) {
+    }
+
+    private static ReadLineChunk readBoundedLine(BufferedReader reader, int maxLineChars) throws IOException {
+        int first = reader.read();
+        if (first == -1) {
+            return new ReadLineChunk(null, "", false, true);
+        }
+        StringBuilder line = new StringBuilder();
+        int ch = first;
+        boolean hitCap = false;
+        String lineEnding = "";
+        while (ch != -1) {
+            if (ch == '\n') {
+                lineEnding = "\n";
+                break;
+            }
+            if (ch == '\r') {
+                reader.mark(1);
+                int next = reader.read();
+                if (next == '\n') {
+                    lineEnding = "\r\n";
+                } else {
+                    lineEnding = "\r";
+                    if (next != -1) {
+                        reader.reset();
+                    }
+                }
+                break;
+            }
+            if (line.length() < maxLineChars) {
+                line.append((char) ch);
+            } else {
+                if (line.length() > 0
+                        && Character.isHighSurrogate(line.charAt(line.length() - 1))
+                        && Character.isLowSurrogate((char) ch)) {
+                    line.setLength(line.length() - 1);
+                }
+                hitCap = true;
+                break;
+            }
+            ch = reader.read();
+        }
+        return new ReadLineChunk(line.toString(), lineEnding, hitCap, false);
+    }
+
+    private static boolean skipLine(BufferedReader reader) throws IOException {
+        int ch = reader.read();
+        if (ch == -1) {
+            return false;
+        }
+        while (ch != -1) {
+            if (ch == '\n') {
+                return true;
+            }
+            if (ch == '\r') {
+                reader.mark(1);
+                int next = reader.read();
+                if (next != -1 && next != '\n') {
+                    reader.reset();
+                }
+                return true;
+            }
+            ch = reader.read();
+        }
+        return true;
+    }
+
+    private String globFiles(Map<String, String> args, boolean review) {
         String pattern = args.get("pattern");
         if (pattern == null || pattern.isBlank()) {
             return "文件匹配失败: pattern 不能为空";
         }
-        Path root = pathGuard.resolveSafe(args.getOrDefault("path", "."));
+        Path root = resolveToolPath(args.getOrDefault("path", "."), review);
         int maxResults = clamp(parseInt(args.get("max_results"), 50), 1, MAX_GREP_RESULTS);
         Path projectRoot = pathGuard.getRootPath();
         PathMatcher matcher = projectRoot.getFileSystem().getPathMatcher("glob:" + normalizeGlob(pattern));
@@ -402,7 +619,7 @@ public class ToolRegistry {
         List<String> matches = new ArrayList<>();
 
         try {
-            Files.walkFileTree(root, new SearchFileVisitor(projectRoot, path -> {
+            Files.walkFileTree(root, new SearchFileVisitor(projectRoot, review, path -> {
                 if (matches.size() >= maxResults) {
                     return;
                 }
@@ -412,11 +629,11 @@ public class ToolRegistry {
                 }
             }));
         } catch (Exception e) {
-            return "文件匹配失败: " + e.getMessage();
+            return review ? "文件匹配失败" : "文件匹配失败: " + e.getMessage();
         }
 
         if (matches.isEmpty()) {
-            return "未找到匹配文件: " + pattern;
+            return review ? "未找到匹配文件" : "未找到匹配文件: " + pattern;
         }
         StringBuilder sb = new StringBuilder();
         sb.append("匹配文件 ").append(matches.size()).append(" 个");
@@ -430,12 +647,12 @@ public class ToolRegistry {
         return sb.toString().trim();
     }
 
-    private String grepCode(Map<String, String> args) {
+    private String grepCode(Map<String, String> args, boolean review) {
         String query = args.get("pattern");
         if (query == null || query.isBlank()) {
             return "代码搜索失败: pattern 不能为空";
         }
-        Path root = pathGuard.resolveSafe(args.getOrDefault("path", "."));
+        Path root = resolveToolPath(args.getOrDefault("path", "."), review);
         Path projectRoot = pathGuard.getRootPath();
         int maxResults = clamp(parseInt(args.get("max_results"), 50), 1, MAX_GREP_RESULTS);
         int contextLines = clamp(parseInt(args.get("context_lines"), 0), 0, MAX_GREP_CONTEXT_LINES);
@@ -454,13 +671,38 @@ public class ToolRegistry {
                 maxResults,
                 headLimit
         );
-        CodeSearchResult result = new RipgrepCodeSearchEngine(SEARCH_EXCLUDED_DIRS).search(request);
+        CodeSearchEngine engine = review ? new JavaCodeSearchEngine(SEARCH_EXCLUDED_DIRS, true)
+                : new RipgrepCodeSearchEngine(SEARCH_EXCLUDED_DIRS);
+        return formatGrepResult(engine.search(request), query, maxChars, review);
+    }
 
+    private String searchReviewCode(Map<String, String> args) {
+        String query = args.get("query");
+        if (query == null || query.isBlank() || query.length() > 1024) {
+            return "代码检索需要 1–1024 个字符的查询";
+        }
+        String pattern = Arrays.stream(query.split("[^\\p{L}\\p{N}_]+"))
+                .filter(term -> !term.isEmpty())
+                .distinct()
+                .map(Pattern::quote)
+                .collect(Collectors.joining("|"));
+        if (pattern.isEmpty()) {
+            return "代码检索需要关键词";
+        }
+        int topK = clamp(parseInt(args.get("top_k"), 5), 1, 30);
+        Path root = pathGuard.getRootPath();
+        CodeSearchRequest request = new CodeSearchRequest(pattern, root, root, null,
+                true, false, 0, topK, 2);
+        CodeSearchResult result = new JavaCodeSearchEngine(SEARCH_EXCLUDED_DIRS, true).search(request);
+        return formatGrepResult(result, query, DEFAULT_GREP_MAX_CHARS, true);
+    }
+
+    private String formatGrepResult(CodeSearchResult result, String query, int maxChars, boolean review) {
         if (!result.partialReason().isBlank() && result.matches().isEmpty()) {
             return "代码搜索失败: " + result.partialReason();
         }
         if (result.matches().isEmpty()) {
-            return "未找到匹配内容: " + query;
+            return review ? "未找到匹配内容" : "未找到匹配内容: " + query;
         }
         StringBuilder sb = new StringBuilder();
         sb.append("匹配结果 ").append(result.matches().size()).append(" 条")
@@ -802,17 +1044,20 @@ public class ToolRegistry {
 
     private static final class SearchFileVisitor extends SimpleFileVisitor<Path> {
         private final Path projectRoot;
+        private final boolean review;
         private final java.util.function.Consumer<Path> fileConsumer;
 
-        private SearchFileVisitor(Path projectRoot, java.util.function.Consumer<Path> fileConsumer) {
+        private SearchFileVisitor(Path projectRoot, boolean review, java.util.function.Consumer<Path> fileConsumer) {
             this.projectRoot = projectRoot;
+            this.review = review;
             this.fileConsumer = fileConsumer;
         }
 
         @Override
         public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
             String name = dir.getFileName() == null ? "" : dir.getFileName().toString();
-            if (!dir.equals(projectRoot) && SEARCH_EXCLUDED_DIRS.contains(name)) {
+            if ((!dir.equals(projectRoot) && SEARCH_EXCLUDED_DIRS.contains(name))
+                    || (review && ReviewPathPolicy.resolveEntry(projectRoot, dir) == null)) {
                 return FileVisitResult.SKIP_SUBTREE;
             }
             return FileVisitResult.CONTINUE;
@@ -820,7 +1065,9 @@ public class ToolRegistry {
 
         @Override
         public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-            fileConsumer.accept(file);
+            if (!review || ReviewPathPolicy.resolveEntry(projectRoot, file) != null) {
+                fileConsumer.accept(file);
+            }
             return FileVisitResult.CONTINUE;
         }
 
@@ -1045,9 +1292,25 @@ public class ToolRegistry {
     public List<com.paicli.llm.LlmClient.Tool> getToolDefinitions(ToolAccessContext accessContext) {
         ToolAccessContext context = accessContext == null ? ToolAccessContext.unrestricted() : accessContext;
         return tools.values().stream()
+                .filter(t -> !isPrReviewer(context) || !mcpTools.containsKey(t.name()))
                 .filter(t -> ToolPermissionPolicy.canExpose(context, t.name(), permissionLevelForTool(t.name())))
-                .map(t -> new com.paicli.llm.LlmClient.Tool(t.name(), t.description(), t.parameters()))
+                .map(t -> new com.paicli.llm.LlmClient.Tool(t.name(), toolDescription(t, context), t.parameters()))
                 .toList();
+    }
+
+    private String toolDescription(Tool tool, ToolAccessContext context) {
+        if (!isPrReviewer(context)) {
+            return tool.description();
+        }
+        return switch (tool.name()) {
+            case "search_code" -> "在可审查的本地项目文件中按关键词检索；返回匹配代码与行号";
+            case "grep_code" -> "在可审查的本地项目文件中按关键字或 Java 正则搜索；返回文件和行号";
+            default -> tool.description();
+        };
+    }
+
+    private static boolean isPrReviewer(ToolAccessContext context) {
+        return context != null && "PR_REVIEWER".equals(context.roleName());
     }
 
     /**
@@ -1127,7 +1390,7 @@ public class ToolRegistry {
     }
 
     public ToolOutput executeToolOutput(String name, String argumentsJson, ToolAccessContext accessContext) {
-        if (isLegacyExecuteToolOverride()) {
+        if (!isPrReviewer(accessContext) && isLegacyExecuteToolOverride()) {
             return ToolOutput.text(executeTool(name, argumentsJson));
         }
         return doExecuteTool(name, argumentsJson, accessContext);
@@ -1139,6 +1402,7 @@ public class ToolRegistry {
 
     protected ToolOutput doExecuteTool(String name, String argumentsJson, ToolAccessContext accessContext) {
         ToolAccessContext context = accessContext == null ? ToolAccessContext.unrestricted() : accessContext;
+        boolean review = isPrReviewer(context);
         ToolPermissionLevel permissionLevel = permissionLevelForTool(name);
         long start = System.nanoTime();
         if (CancellationContext.isCancelled()) {
@@ -1146,17 +1410,19 @@ public class ToolRegistry {
             return ToolOutput.text("用户取消了此次工具调用");
         }
         Tool tool = tools.get(name);
-        if (tool == null) {
+        if (tool == null && (!review || !name.startsWith("mcp__"))) {
             recordToolTrace(name, context, permissionLevel, "error", elapsedMillis(start), false);
-            return ToolOutput.text("未知工具: " + name);
+            return ToolOutput.text(review ? "未知审查工具" : "未知工具: " + name);
         }
 
         boolean shouldAudit = shouldAudit(name);
         BrowserAuditMetadata auditMetadata = null;
 
         try {
-            ToolAccessDecision accessDecision = ToolPermissionPolicy.check(
-                    context, name, argumentsJson, permissionLevel);
+            McpRegisteredTool mcpTool = mcpTools.get(name);
+            ToolAccessDecision accessDecision = review && mcpTool != null
+                    ? ToolAccessDecision.deny(permissionLevel, "PR_REVIEWER 不允许调用 MCP 工具")
+                    : ToolPermissionPolicy.check(context, name, argumentsJson, permissionLevel);
             if (!accessDecision.allowed()) {
                 if (shouldAudit || !context.isUnrestricted()) {
                     auditLog.record(AuditLog.AuditEntry.denyByPolicy(
@@ -1172,7 +1438,6 @@ public class ToolRegistry {
                 recordToolTrace(name, context, permissionLevel, "deny", elapsedMillis(start), false);
                 return ToolOutput.text("🛡️ 角色权限拒绝: " + accessDecision.reason());
             }
-            McpRegisteredTool mcpTool = mcpTools.get(name);
             if (mcpTool != null) {
                 BrowserCheckResult browserCheck = checkBrowserTool(name, argumentsJson, false);
                 auditMetadata = browserCheck.metadata();
@@ -1199,7 +1464,7 @@ public class ToolRegistry {
             Map<String, String> argMap = new HashMap<>();
             args.fields().forEachRemaining(entry ->
                     argMap.put(entry.getKey(), entry.getValue().asText()));
-            String result = tool.executor().execute(argMap);
+            String result = review ? executeReviewTool(tool, argMap) : tool.executor().execute(argMap);
             if (shouldAudit) {
                 auditLog.record(AuditLog.AuditEntry.allow(
                         name, argumentsJson, elapsedMillis(start), auditMetadata,
@@ -1208,9 +1473,9 @@ public class ToolRegistry {
             recordToolTrace(name, context, permissionLevel, "allow", elapsedMillis(start), false);
             return ToolOutput.text(result);
         } catch (PolicyException e) {
-            if (shouldAudit) {
+            if (shouldAudit || review) {
                 auditLog.record(AuditLog.AuditEntry.denyByPolicy(
-                        name, argumentsJson, e.getMessage(), elapsedMillis(start), auditMetadata,
+                        name, review ? "{}" : argumentsJson, e.getMessage(), elapsedMillis(start), auditMetadata,
                         context.roleName(), permissionLevel.id()));
             }
             recordPolicyTrace("policy", name, context, permissionLevel, "deny", e.getMessage(), elapsedMillis(start));
@@ -1223,8 +1488,19 @@ public class ToolRegistry {
                         context.roleName(), permissionLevel.id()));
             }
             recordToolTrace(name, context, permissionLevel, "error", elapsedMillis(start), false);
-            return ToolOutput.text("工具执行失败: " + e.getMessage());
+            return ToolOutput.text(review ? "工具执行失败" : "工具执行失败: " + e.getMessage());
         }
+    }
+
+    private String executeReviewTool(Tool tool, Map<String, String> args) throws Exception {
+        return switch (tool.name()) {
+            case "read_file" -> readFile(args, true);
+            case "list_dir" -> listDirectory(args, true);
+            case "glob_files" -> globFiles(args, true);
+            case "grep_code" -> grepCode(args, true);
+            case "search_code" -> searchReviewCode(args);
+            default -> tool.executor().execute(args);
+        };
     }
 
     private boolean isLegacyExecuteToolOverride() {

@@ -1,0 +1,87 @@
+name: Clean-machine build smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [synchronize]
+    branches: [codex/evaluation-system]
+    paths: [.github/workflows/build-smoke.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build-smoke:
+    # Limit the hosted PR run to the approved update from this reviewed candidate.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'codex/five-stage-ci' &&
+       github.event.before == 'e9e89c5de81a8f88f68f07f40fbd9fbf8cad145c')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["windows-latest","macos-latest","ubuntu-latest"]' || '["macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Check Wrapper, run quick regression, and package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MAVEN_USER_HOME: ${{ github.workspace }}\.m2
+          MAVEN_OPTS: -Dmaven.repo.local=${{ github.workspace }}\.m2\repository
+          JAVA_TOOL_OPTIONS: -Djava.io.tmpdir=${{ github.workspace }}/tmp/ci-java -Duser.home=${{ github.workspace }}/tmp/ci-home
+          TEMP: ${{ github.workspace }}\tmp\ci-temp
+          TMP: ${{ github.workspace }}\tmp\ci-temp
+        run: |
+          if ((Split-Path -Qualifier $env:GITHUB_WORKSPACE) -ne 'D:') {
+            throw "Windows evaluation requires a D: workspace"
+          }
+          New-Item -ItemType Directory -Force -Path $env:TEMP, "$env:MAVEN_USER_HOME\repository", "$env:GITHUB_WORKSPACE\tmp\ci-java", "$env:GITHUB_WORKSPACE\tmp\ci-home" | Out-Null
+          .\mvnw.cmd -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\mvnw.cmd -B -Pquick clean package
+
+      - name: Prepare physical paths and ZIP checksum tools (macOS)
+        if: runner.os == 'macOS'
+        shell: sh
+        run: |
+          set -eu
+          runtime="$(cd "$RUNNER_TEMP" && pwd -P)/build-smoke"
+          mkdir -p "$runtime/tmp" "$runtime/home" "$runtime/bin"
+          command -v unzip
+          # Wrapper 3.3.2 prefers sha256sum and feeds its check list on stdin.
+          checksum_bin="$runtime/bin"
+          if coreutils="$(brew --prefix coreutils 2>/dev/null)" && [ -x "$coreutils/libexec/gnubin/sha256sum" ]; then
+            ln -s "$coreutils/libexec/gnubin/sha256sum" "$checksum_bin/sha256sum"
+          else
+            printf '%s\n' '#!/bin/sh' 'exec /usr/bin/shasum -a 256 "$@"' > "$checksum_bin/sha256sum"
+            chmod +x "$checksum_bin/sha256sum"
+          fi
+          printf abc > "$runtime/checksum-probe"
+          printf '%s  %s\n' ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad "$runtime/checksum-probe" | "$checksum_bin/sha256sum" -c
+          echo "$checksum_bin" >> "$GITHUB_PATH"
+          {
+            echo "TMPDIR=$runtime/tmp"
+            echo "MAVEN_USER_HOME=$runtime/home/.m2"
+            echo "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$runtime/tmp -Duser.home=$runtime/home"
+          } >> "$GITHUB_ENV"
+
+      - name: Check Wrapper, run quick regression, and package (macOS/Linux)
+        if: runner.os != 'Windows'
+        shell: sh
+        run: |
+          sh ./mvnw -v
+          sh ./mvnw -B -Pquick clean package

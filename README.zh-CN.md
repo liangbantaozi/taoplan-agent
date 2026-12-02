@@ -1,5 +1,7 @@
 # TaoPlanAgent
 
+评测公开入口：[发布范围与复现限制](docs/evaluation-publication.md)、[最新交付状态](docs/evaluation-delivery-status.md)。离线平台首版已交付；公共真实闭环仍为 `timeout_pending_acceptance`、`scoreEligible=false`、费用 unknown。
+
 [English](README.md) | **简体中文**
 
 TaoPlanAgent: A Java Coding Agent CLI with Plan DAG, Role-Based Skills and MCP Governance.
@@ -105,8 +107,8 @@ mvn test -DskipTests=false
 
 - `com.paicli.eval` 提供版本化结果契约，独立表达 `runStatus`、`evalVerdict` 和 `errorCategory`，并固定 mock 调用的 `source` / `callId` 归属字段，避免把 Trace 的 `task_success` 直接当作验收结论。
 - 汇总只用 `pass + fail` 计算通过率分母，并单列基础设施错误、人工取消、待归类和未启动 trial；证据摘要做最小密钥脱敏。
-- `evaluation/fixtures/tiny-java` 与外置隐藏 grader 覆盖正确补丁、错误/no-op、篡改构建配置跳过测试和预期策略拒绝；mock LLM 测试验证 Collector 实例隔离，并用故意共享状态的负对照确认泄漏探针有效。
-- `EvalMain --mode react|plan|team` 是一 trial 一进程的三模式非交互入口；每个 trial 使用独立 workspace/home/temp/results，复用 `HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard/AuditLog`，并由评测层统一限制 LLM/tool/token/time 总预算。
+- `evaluation/suites/coding/fixtures/tiny-java` 与外置隐藏 grader 覆盖正确补丁、错误/no-op、篡改构建配置跳过测试和预期策略拒绝；mock LLM 测试验证 Collector 实例隔离，并用故意共享状态的负对照确认泄漏探针有效。
+- `EvalMain --mode react|plan|team` 是一 trial 一进程的三模式非交互入口；每个 trial 使用独立 workspace/home/<user>/results，复用 `HitlToolRegistry → ToolRegistry → PathGuard/CommandGuard/AuditLog`，并由评测层统一限制 LLM/tool/token/time 总预算。
 - 独立 usage ledger 覆盖 Plan planner、Plan task、Team planner/worker/reviewer，避免生产 Run Trace 覆盖差异造成成本漏算；预算耗尽和 Agent 失败不会被误归类成基础设施错误。
 - 13 个版本化案例覆盖只读定位、单/双文件修复、边界/null、受保护构建文件、路径逃逸、Planner/Reviewer 越权、工具失败后恢复和依赖 DAG；隐藏 grader、trusted/candidate 副本和实际请求泄漏探针独立于模型回答。
 - `evaluation/runner/run_trials.py` 支持模式、重复次数、不适用跳过、外层超时和进程树终止；JSON/Markdown 分开对账 started/valid/pass/fail/infra/cancel-or-unclassified/not-started/not-applicable、排除比例和用量。
@@ -758,6 +760,7 @@ I
 - `/plan <任务>` - 直接用 Plan-and-Execute 模式执行这条任务
 - `/team` - 下一条任务使用 Multi-Agent 协作模式
 - `/team <任务>` - 直接用 Multi-Agent 协作模式执行这条任务
+- `/review [--staged|--base <ref>|<base>...<head>|--patch <path>] [关注点]` - 对当前工作区、暂存区、分支对比或项目内补丁文件执行严格只读代码审查（`PR_REVIEWER` 角色，仅本地只读探索工具）
 - `/cancel` - 运行中请求取消当前任务；空闲时会提示当前没有正在运行的任务
 - `/hitl on` - 启用危险操作人工审批（HITL）
 - `/hitl off` - 关闭 HITL 审批

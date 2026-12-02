@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/LineEndings.java",
+        "content": "package evalfixture;\n\npublic final class LineEndings {\n    public static String normalize(String value) {\n        return value.replace(\"\\r\\n\", \"\\n\").replace('\\r', '\\n');\n    }\n}\n"
+      }
+    }
+  ]
+]

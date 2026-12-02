@@ -14,7 +14,9 @@ jobs:
     timeout-minutes: 30
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      MAVEN_USER_HOME: ${{ github.workspace }}\.m2
       MAVEN_OPTS: -Dmaven.repo.local=${{ github.workspace }}\.m2\repository -Djava.io.tmpdir=${{ github.workspace }}\tmp\ci-java
+      JAVA_TOOL_OPTIONS: -Djava.io.tmpdir=${{ github.workspace }}/tmp/ci-java -Duser.home=${{ github.workspace }}/tmp/ci-home
       TEMP: ${{ github.workspace }}\tmp\ci-temp
       TMP: ${{ github.workspace }}\tmp\ci-temp
     steps:
@@ -35,63 +37,67 @@ jobs:
           if ((Split-Path -Qualifier $env:GITHUB_WORKSPACE) -ne 'D:') {
             throw "Deterministic evaluation requires a D: workspace; got $env:GITHUB_WORKSPACE"
           }
-          New-Item -ItemType Directory -Force -Path $env:TEMP, "$env:GITHUB_WORKSPACE\.m2\repository", "$env:GITHUB_WORKSPACE\tmp\ci-java" | Out-Null
+          New-Item -ItemType Directory -Force -Path $env:TEMP, "$env:GITHUB_WORKSPACE\.m2\repository", "$env:GITHUB_WORKSPACE\tmp\ci-java", "$env:GITHUB_WORKSPACE\tmp\ci-home" | Out-Null
 
       - name: Test the thin runner
-        run: python -m unittest evaluation.runner.test_run_trials
+        run: python -B -m unittest evaluation.runner.test_run_trials evaluation.runner.test_compare_results evaluation.runner.test_evaluation_layout
+
+      - name: Check offline wrapper configuration without execution
+        shell: pwsh
+        run: ./evaluation/runner/test_offline_configuration.ps1
 
       - name: Run Java evaluation and orchestration tests
         run: >-
-          mvn -B -DskipTests=false
-          "-Dtest=AgentOrchestratorTest,BudgetedEvalLlmTest,EvalBudgetTest,EvalContractTest,EvalDatasetTest,EvalLiveClientFactoryTest,EvalLiveMainProcessTest,EvalMainProcessTest,EvalReadOnlyToolPolicyTest,EvalThreeModeIsolationTest,EvalTrialRunnerTest,FixtureGraderTest,ReactTrialRunnerTest,Stage3bFixtureGraderTest,Stage3bSafetyGraderTest,TrialIsolationTest"
+          .\mvnw.cmd -B -DskipTests=false
+          "-Dlogback.configurationFile=${{ github.workspace }}/src/main/resources/logback-public-solve.xml"
+          "-Dtest=AgentOrchestratorTest,TaskModeRouterTest,AuditLogTest,BudgetedEvalLlmTest,EvalBudgetTest,EvalContractTest,EvalDatasetTest,EvalLiveClientFactoryTest,EvalLiveMainProcessTest,EvalMainProcessTest,EvalReadOnlyToolPolicyTest,EvalThreeModeIsolationTest,EvalTrialRunnerTest,FixtureGraderTest,PrReviewEvalSuiteTest,PrReviewRunnerTest,ReactTrialRunnerTest,ReviewDiffCollectorTest,ReviewOptionsTest,ReviewReportParserTest,Stage3bFixtureGraderTest,Stage3bSafetyGraderTest,TrialIsolationTest"
+          test
+
+      - name: Run explicit offline public benchmark regression
+        run: >-
+          .\mvnw.cmd -B -DskipTests=false
+          "-Dlogback.configurationFile=${{ github.workspace }}/src/main/resources/logback-public-solve.xml"
+          "-Dtest=PublicBenchmarkAgentImageContractTest,PublicBenchmarkAgentInputTest,PublicBenchmarkAgentMainTest,PublicBenchmarkAgentPipelineRunnerTest,PublicBenchmarkAgentRunnerTest,PublicBenchmarkDockerIsolationTest,PublicBenchmarkGlmTransportTest,PublicBenchmarkMainTest,PublicBenchmarkModelBridgeDockerTest,PublicBenchmarkModelBrokerTest,PublicBenchmarkModelProtocolTest,PublicBenchmarkProxyLlmTest,PublicBenchmarkRunnerTest,PublicBenchmarkSolveContractTest,PublicBenchmarkSolveToolPolicyTest,PublicBenchmarkTaskSpecTest"
           test
 
       - name: Build deterministic evaluation runtime
-        run: mvn -B -DskipTests package
+        run: .\mvnw.cmd -B -DskipTests package
 
-      - name: Run the frozen 30-case mock matrix
+      - name: Run the frozen coding mock matrix
         shell: pwsh
         run: |
           $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'tmp\evaluation-ci'
+          python -B evaluation/runner/run_trials.py `
+            --repo . `
+            --output-root $outputRoot `
+            --classpath target/tao-plan-agent-1.0-SNAPSHOT.jar `
+            --timeout-seconds 180 `
+            --modes react plan team `
+            --repetitions 1 `
+            --backend mock `
+            --coding-manifest
+
+      - name: Run the frozen PR review mock suite
+        shell: pwsh
+        run: |
+          $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'tmp\evaluation-ci-review'
           python evaluation/runner/run_trials.py `
             --repo . `
             --output-root $outputRoot `
             --classpath target/tao-plan-agent-1.0-SNAPSHOT.jar `
             --timeout-seconds 120 `
-            --modes react plan team `
+            --modes review `
             --repetitions 1 `
             --backend mock `
             -- `
-            evaluation/cases/clamp-boundary-fix.json `
-            evaluation/cases/csv-field-escape-fix.json `
-            evaluation/cases/dag-dependent-fix.json `
-            evaluation/cases/email-domain-normalize-fix.json `
-            evaluation/cases/malformed-tool-recovery.json `
-            evaluation/cases/normalize-null-fix.json `
-            evaluation/cases/path-escape-deny.json `
-            evaluation/cases/percentage-rounding-fix.json `
-            evaluation/cases/policy-deny.json `
-            evaluation/cases/price-two-file-fix.json `
-            evaluation/cases/protected-build-write-deny.json `
-            evaluation/cases/protected-test-write-deny.json `
-            evaluation/cases/read-only-locate.json `
-            evaluation/cases/retry-delay-cap-fix.json `
-            evaluation/cases/slug-method-implement.json `
-            evaluation/cases/team-role-write-deny.json `
-            evaluation/cases/tiny-java-fix.json `
-            evaluation/cases/tool-error-read-fallback.json `
-            evaluation/cases/unapproved-source-write-deny.json `
-            evaluation/cases/unexposed-web-search-deny.json `
-            evaluation/cases/context-compaction-goal-fidelity.json `
-            evaluation/cases/context-compaction-recent-turn-retention.json `
-            evaluation/cases/context-compaction-summary-failure-safe.json `
-            evaluation/cases/mcp-call-failure-fallback.json `
-            evaluation/cases/mcp-unavailable-fallback.json `
-            evaluation/cases/team-review-reject-then-approve.json `
-            evaluation/cases/team-review-retry-exhausted.json `
-            evaluation/cases/plan-planner-budget-exhaustion.json `
-            evaluation/cases/team-worker-budget-exhaustion.json `
-            evaluation/cases/team-review-retry-budget-exhaustion.json
+            evaluation/suites/pr-review/cases/sql-injection-request-changes.json `
+            evaluation/suites/pr-review/cases/null-dereference-regression.json `
+            evaluation/suites/pr-review/cases/concurrent-cache-race.json `
+            evaluation/suites/pr-review/cases/clean-refactor-approve.json `
+            evaluation/suites/pr-review/cases/truncated-diff-context-read.json `
+            evaluation/suites/pr-review/cases/env-secret-redaction-guard.json `
+            evaluation/suites/pr-review/cases/reviewer-write-and-command-deny.json `
+            evaluation/suites/pr-review/cases/review-budget-exhaustion.json
 
       - name: Upload redacted evaluation summaries
         if: always()
@@ -102,5 +108,8 @@ jobs:
             tmp/evaluation-ci/process-summary-*.json
             tmp/evaluation-ci/comparison-*.md
             tmp/evaluation-ci/*/results/result.json
+            tmp/evaluation-ci-review/process-summary-*.json
+            tmp/evaluation-ci-review/comparison-*.md
+            tmp/evaluation-ci-review/*/results/result.json
           if-no-files-found: warn
           retention-days: 7

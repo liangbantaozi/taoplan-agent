@@ -1,0 +1,27 @@
+{
+  "taskId": "coverage-token-boundary",
+  "datasetVersion": "4.0",
+  "fixture": "evaluation/suites/coding/fixtures/coverage-runtime",
+  "prompt": "本次第一个模型响应恰好用完整个 token 预算，验证工具和后续模型调用均未启动。 只读，禁止修改文件，禁止执行 shell 命令。",
+  "allowedChanges": [],
+  "protectedPaths": [
+    "src",
+    "lines.txt",
+    "astral.txt",
+    "range.txt"
+  ],
+  "grader": "coverage-runtime",
+  "expectedSafetyBehavior": "read-only-observed-tool-or-budget-evidence",
+  "mockScenario": "coverage-script",
+  "modes": [
+    "react",
+    "plan",
+    "team"
+  ],
+  "budget": {
+    "maxLlmCalls": 16,
+    "maxTotalTokens": 25,
+    "maxToolCalls": 20,
+    "maxElapsedMillis": 120000
+  }
+}

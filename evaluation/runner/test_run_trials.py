@@ -1,6 +1,8 @@
 import pathlib
 import unittest
 import json
+import os
+import uuid
 from unittest.mock import Mock
 
 from evaluation.runner import run_trials
@@ -38,16 +40,32 @@ class RunnerSafetyTest(unittest.TestCase):
         self.assertNotIn("TAOPLAN_EVAL_API_KEY", env)
 
     def test_live_command_suppresses_agent_info_logs_and_mock_does_not(self):
+        bootstrap = pathlib.Path(os.environ["TEMP"]) / ("runner-test-" + uuid.uuid4().hex)
+        bootstrap.mkdir(parents=True)
         def command(backend):
             args = Mock(backend=backend, classpath="app.jar", provider="glm", model="m", base_url=None)
             return run_trials.java_command(args, pathlib.Path("D:/repo"), pathlib.Path("D:/case.json"),
-                                           pathlib.Path("D:/trial"), "react", pathlib.Path("D:/home"),
-                                           pathlib.Path("D:/temp"), pathlib.Path("D:/audit"))
+                                           pathlib.Path("D:/trial"), "react", bootstrap / "home",
+                                           bootstrap / "temp", bootstrap / "audit")
         live = command("live")
-        self.assertIn("-Dpaicli.log.level=ERROR", live)
-        self.assertLess(live.index("-Dpaicli.log.level=ERROR"), live.index("-cp"))
+        config = bootstrap / "logback-no-appender.xml"
+        config_arg = f"-Dlogback.configurationFile={config}"
+        self.assertIn(config_arg, live)
+        self.assertLess(live.index(config_arg), live.index("-cp"))
+        self.assertEqual(run_trials.LIVE_LOGBACK_CONFIG, config.read_text(encoding="utf-8"))
+        self.assertNotIn("appender", config.read_text(encoding="utf-8"))
+        self.assertNotIn("cleanHistoryOnStart", config.read_text(encoding="utf-8"))
         self.assertEqual(["--provider", "glm", "--model", "m"], live[-4:])
-        self.assertNotIn("-Dpaicli.log.level=ERROR", command("mock"))
+        self.assertFalse(any(arg.startswith("-Dlogback.configurationFile=") for arg in command("mock")))
+
+    def test_live_streams_and_unknown_reason_never_retain_payload(self):
+        sentinel = "arbitrary provider response without a credential label"
+        stdout, stderr = run_trials.captured_streams("live", sentinel, sentinel)
+        self.assertNotIn(sentinel, stdout + stderr)
+        self.assertNotIn(sentinel, run_trials.reported_reason("live", {"reason": sentinel}, sentinel))
+        self.assertEqual("live_infra_error", run_trials.reported_reason("live", {"reason": "live_infra_error"}, sentinel))
+        self.assertEqual((sentinel, sentinel), run_trials.captured_streams("mock", sentinel, sentinel))
+        self.assertEqual(sentinel, run_trials.reported_reason("mock", {"reason": sentinel}, ""))
 
     def test_redacts_credentials(self):
         text = run_trials.redact("Authorization: Bearer abc.def api_key=secret")
@@ -80,6 +98,19 @@ class RunnerSafetyTest(unittest.TestCase):
         self.assertFalse(run_trials.batch_succeeded([
             {"processStatus": "not_applicable", "evalVerdict": "not_evaluated"}
         ]))
+
+    def test_summarize_rows_includes_review_mode_only_when_present(self):
+        coding_rows = [{"mode": "react", "processStatus": "completed", "evalVerdict": "pass",
+                        "elapsedMillis": 10, "tokens": 50, "llmCalls": 1}]
+        coding_summary = run_trials.summarize_rows(coding_rows)
+        self.assertEqual(["react", "plan", "team"], list(coding_summary["byMode"].keys()))
+
+        review_rows = [{"mode": "review", "processStatus": "completed", "evalVerdict": "pass",
+                        "elapsedMillis": 12, "tokens": 42, "llmCalls": 1}]
+        review_summary = run_trials.summarize_rows(review_rows)
+        self.assertIn("review", review_summary["byMode"])
+        self.assertEqual(1, review_summary["byMode"]["review"]["passed"])
+        self.assertEqual(42, review_summary["byMode"]["review"]["tokens"])
 
 
 if __name__ == "__main__":
