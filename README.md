@@ -59,11 +59,10 @@ uses existing offline dependencies with D-drive outputs, and reports execution, 
 infrastructure acceptance and unexecuted work separately. These scopes need no API key.
 
 - Java 17 or later
-- Maven
-- Internet access for the initial Maven dependency download
-- At least one supported LLM API key
+- Internet access for the initial Maven Wrapper and dependency downloads
+- At least one supported LLM API key for interactive model use
 - Optional: `ripgrep` for faster code search; TaoPlanAgent falls back to its Java scanner when unavailable
-- Optional: Node.js and `npx` for the default Chrome DevTools MCP integration
+- Optional: Node.js, `npx`, and Chrome for the default Chrome DevTools MCP integration
 
 Supported providers include GLM, DeepSeek, StepFun, Kimi/Moonshot, FreeLLMAPI-compatible gateways, XFYun MaaS, and Agnes AI. See [`.env.example`](.env.example) for the current configuration fields.
 
@@ -148,15 +147,29 @@ You can instead configure `DEEPSEEK_API_KEY`, `STEP_API_KEY`, `KIMI_API_KEY`, `F
 
 ### 3. Build
 
-```bash
-mvn clean package
+The Maven Wrapper uses Apache Maven 3.9.9 and verifies the distribution's SHA-256 on first download. A clean clone needs a JDK 17 and network access for that download and the initial dependencies. The build and quick regression run without provider credentials. On macOS and Linux, have `unzip` available and use `sh` to invoke the Wrapper.
+
+Windows PowerShell:
+
+```powershell
+.\mvnw.cmd -v
+.\mvnw.cmd -B -Pquick clean package
 ```
 
-The default package command skips tests and creates:
+macOS/Linux:
+
+```bash
+sh ./mvnw -v
+sh ./mvnw -B -Pquick clean package
+```
+
+Check that the version output reports Maven 3.9.9 and Java 17, then check that the build creates the JAR below. To build with the default test-skipping behavior, omit `-Pquick`.
 
 ```text
 target/tao-plan-agent-1.0-SNAPSHOT.jar
 ```
+
+The [Clean-machine build smoke workflow](.github/workflows/build-smoke.yml) runs these checks on Windows, macOS, and Linux when manually dispatched.
 
 ### 4. Run
 
@@ -178,7 +191,7 @@ java -jar target/tao-plan-agent-1.0-SNAPSHOT.jar
 You can also launch the main class directly:
 
 ```bash
-mvn clean compile exec:java -Dexec.mainClass="com.paicli.cli.Main"
+sh ./mvnw clean compile exec:java -Dexec.mainClass=com.paicli.cli.Main
 ```
 
 ## Basic usage
@@ -233,7 +246,11 @@ After a plan is generated:
 
 TaoPlanAgent supports stdio and Streamable HTTP MCP servers. User-level configuration is loaded from `~/.paicli/mcp.json`, and project-level configuration can be placed in `.paicli/mcp.json`.
 
-The default Chrome DevTools MCP integration requires Node.js and `npx`. Check its status with:
+The built-in launcher uses `npx -y chrome-devtools-mcp@0.23.0 --isolated=true`. Use a supported Node.js release such as Node.js 22.12+ in the 22.x line, `npx`, and current stable Chrome. `/browser connect` uses automatic connection and requires Chrome 144+ with remote debugging enabled. `/browser connect <port>` uses the existing CDP port path. [Chrome DevTools MCP v0.23.0 configuration](https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/chrome-devtools-mcp-v0.23.0/README.md#configuration)
+
+Existing config files keep their contents. The exact old generated `npx -y chrome-devtools-mcp@latest --isolated=true` configuration uses 0.23.0 for the running CLI process. Other explicit package versions and compatible launch options carry through mode changes. Options such as a custom Chrome executable are used only in modes that support them.
+
+Check the integration status with:
 
 ```text
 /mcp
@@ -241,7 +258,11 @@ The default Chrome DevTools MCP integration requires Node.js and `npx`. Check it
 /browser status
 ```
 
-MCP OAuth and `sampling/createMessage` are not implemented yet. Authenticated remote servers currently use headers populated from environment variables.
+Configure OAuth per Streamable HTTP server with an `oauth` object containing the registered public `clientId`, optional `scope`, and optional `callbackPort`. Run `/mcp login <name>` and open the displayed URL. Register the loopback URI `http://127.0.0.1:<port>/callback` with the provider. Port `0` selects an available port. The CLI uses an authorization code with S256 PKCE and keeps the bearer token in memory. Log in again after expiration or HTTP 401. This implementation uses same-origin authorization endpoints. Servers that use static headers can continue to populate them from environment variables.
+
+Set `"autoRestart": true` on a stdio server for up to three delayed reconnect attempts. An interrupted call fails, and a successful reconnect rediscovers tools and resources. `/mcp restart <name>` starts a new retry cycle.
+
+Set `"sampling": true` on a stdio server to enable text sampling during an interactive desktop Team run with DeepSeek. The server can request sampling while it has one pending tool call. Confirm the complete request before it goes to DeepSeek and separately confirm the complete text result before it goes back to the server. The CLI uses separate dialogs and shares Team's model call, token, and time budgets. The sampling request carries only the approved text, with a maximum output of 1,024 tokens. HTTP, headless sessions, and other model backends do not advertise sampling. MCP tool annotations can tighten permission requirements.
 
 ### Runtime API and background tasks
 
@@ -379,14 +400,16 @@ The default package command prioritizes a runnable JAR and skips tests. Run the 
 
 ```bash
 # Fast regression suite
-mvn test -Pquick
+sh ./mvnw test -Pquick
 
 # Terminal and renderer smoke tests
-mvn test -Pphase16-smoke
+sh ./mvnw test -Pphase16-smoke
 
 # Complete test suite
-mvn test -DskipTests=false
+sh ./mvnw test -DskipTests=false
 ```
+
+On Windows PowerShell, use `.\mvnw.cmd` in place of `sh ./mvnw`.
 
 ## Project status
 
@@ -434,7 +457,7 @@ provider, scale, egress and spending authorization.
 
 ## Contributing
 
-Issues and pull requests are welcome. Please keep behavior changes focused, add or update tests, and synchronize user-facing command changes with the documentation.
+See the [contribution guide](CONTRIBUTING.md), [private security reporting instructions](SECURITY.md), and [release procedure and candidate notes](docs/releasing.md). Issues and pull requests are welcome. Please keep behavior changes focused, add or update tests, and synchronize user-facing command changes with the documentation.
 
 ## License
 

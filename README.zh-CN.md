@@ -16,6 +16,10 @@ Windows 日常启动请使用项目根的 `run-taoplan.ps1`。脚本优先使用
 
 当前进度：已完成第 16.1 期 inline 流式 TUI 形态修正、第 17 期 `LSP 诊断注入` MVP、第 18 期 `Git Side-History 快照与回滚` MVP、第 19 期 `Prompt 分层架构`、第 20 期 `异步后台任务 + Runtime API`、第 21 期 `图片复制粘贴输入`、第 23 期 `微信 iLink 通道` 文本 MVP，并新增 Multi-Agent 角色级工具过滤、MCP 权限分级、轻量 Run Trace Debug Report、评测系统阶段 2a 的三模式 mock-only 离线 MVP、阶段 3a 的无密钥确定性 CI 门禁，以及阶段 3b 第一批 20 案例扩量。
 
+## 贡献、安全报告与发布
+
+提交改动时附上复现步骤、测试命令、结果及跳过原因。安全问题先确认私密渠道，公开 issue 仅可用于询问联系方式。详见[贡献指南](CONTRIBUTING.md)和[安全报告指南](SECURITY.md)。正式发布时，标签、Maven 版本和 CLI 版本须对应同一提交。双次离线构建、工件校验和、候选说明见[发布流程](docs/releasing.md)。
+
 ## 测试策略
 
 日常开发不需要每次都跑全量测试。`mvn clean package` 默认跳过测试，优先产出可手工验收的 jar；需要回归时按改动范围选择：
@@ -180,8 +184,15 @@ mvn test -DskipTests=false
 - 普通输入支持 `@server:protocol://path` 显式引用 resource，提交给 Agent 前展开为 `<resource>` 内联块
 - 被动处理 `notifications/tools/list_changed`、`notifications/resources/list_changed`、`notifications/resources/updated`
 - 运行中输入 `/cancel` 并回车可请求取消当前 Agent run
-- CLI 命令：`/mcp`、`/mcp restart <name>`、`/mcp logs <name>`、`/mcp disable <name>`、`/mcp enable <name>`、`/mcp resources <name>`、`/mcp prompts <name>`
+- CLI 命令：`/mcp`、`/mcp restart <name>`、`/mcp login <name>`、`/mcp logs <name>`、`/mcp disable <name>`、`/mcp enable <name>`、`/mcp resources <name>`、`/mcp prompts <name>`
 - `~/.paicli/mcp.json` 不存在时会自动创建默认 chrome-devtools 配置；项目级 `.paicli/mcp.json` 仍可按 server 名覆盖
+
+### MCP 恢复、OAuth 与 sampling
+
+- stdio server 可单独设置 `"autoRestart": true`。断线时当前调用失败，最多延迟重连 3 次。重连后重新发现工具和资源。使用 `/mcp restart <name>` 可重置重试次数。
+- Streamable HTTP server 可配置 `oauth`，填写预注册公共客户端的 `clientId`，按需填写 `scope` 和 `callbackPort`。运行 `/mcp login <name>` 后打开终端显示的授权链接。回调地址为 `http://127.0.0.1:<port>/callback`，端口设为 `0` 时由系统分配。当前仅支持同源授权端点、授权码和 S256 PKCE。令牌仅存内存，过期或收到 HTTP 401 后需再次登录。原有静态请求头配置仍可继续使用。
+- stdio server 可单独设置 `"sampling": true`。有桌面图形环境的交互式 Team 运行选择 DeepSeek 时，server 在恰有一个待完成工具调用期间可发起文本请求。独立窗口先确认发送完整请求，再确认返回完整结果。模型仅收到获准的请求文本，输出上限为 1,024 token。sampling 与 Team 共用模型调用次数、token 和时长预算。HTTP、无图形会话及其他模型后端不宣告此能力。
+- 工具声明中的 annotations 只能收紧现有角色和权限策略。
 
 ### 第十二期：长上下文工程
 
@@ -504,7 +515,7 @@ java -Dpaicli.log.dir=/tmp/tao-plan-agent-logs \
 
 ```bash
 PAICLI_LOG_LEVEL=DEBUG
-PAICLI_LOG_DIR=/Users/yourname/.paicli/logs
+# PAICLI_LOG_DIR=<log-directory>
 PAICLI_LOG_MAX_HISTORY=7
 PAICLI_LOG_MAX_FILE_SIZE=10MB
 PAICLI_LOG_TOTAL_SIZE_CAP=100MB
@@ -604,7 +615,7 @@ google-chrome --remote-debugging-port=9222 --user-data-dir=/tmp/paicli-chrome-pr
 帮我看下 @filesystem:file://README.md 这份文档
 ```
 
-OAuth 和 `sampling/createMessage` 当前未实现；远程 server 需要鉴权时仍使用 `headers` + 环境变量注入 Bearer token。
+OAuth 和 `sampling/createMessage` 的配置与支持范围见上文的「MCP 恢复、OAuth 与 sampling」。
 
 ### 3. 编译运行
 
