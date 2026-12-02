@@ -9,7 +9,7 @@
 ## 0. 启动前置
 
 ```bash
-cd /Users/itwanger/Documents/GitHub/paicli
+cd <repo-root>
 mvn -q clean package -DskipTests
 ```
 

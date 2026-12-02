@@ -28,12 +28,13 @@ requires the explicit Gson task directory. The wrapper installs/downloads nothin
 offline Maven and retains existing `--pull=never`, isolation, identity and control gates.
 This is a Windows/D-drive entry, not a portable multi-platform installer.
 
-The public solve live pilot in `PublicBenchmarkMain` still reads exactly the fixed local
-`D:/codextest/TaoPlanAgent/.env` after all existing authorization/identity gates. That code
-and its fixed-path regression are deliberately unchanged: this entry is an operator-local
-pilot awaiting a separately reviewed credential-boundary migration. No new key path,
-environment fallback or live authorization is supplied by this publication. Do not create
-that path or copy credentials there merely to reproduce an offline result.
+The public solve live pilot in `PublicBenchmarkMain` no longer hardcodes a machine-specific `.env`
+path. After all existing authorization, preflight and running-JAR identity gates pass, it resolves an
+explicit operator-supplied absolute dotenv path from the JVM system property
+`-Dpaicli.public.solve.env=<absolute-env-file>` and reads exactly one `GLM_API_KEY`. Missing, blank,
+relative, symlink or malformed files fail closed with `public_solve_key_rejected`; there is still no
+environment-variable fallback and no live authorization supplied by this publication. Do not create a
+local dotenv file or copy credentials merely to reproduce an offline result.
 
 Current public live-loop status is `timeout_pending_acceptance`; `scoreEligible=false`,
 candidate `not_evaluated`, infrastructure acceptance false and cost unknown. Historical

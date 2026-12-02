@@ -214,8 +214,28 @@ class PublicBenchmarkMainTest {
         assertThrows(IllegalArgumentException.class,()->PublicBenchmarkMain.readGlmKey(directory));
         assertThrows(IllegalArgumentException.class,()->PublicBenchmarkMain.readGlmKey(temp.resolve("absent.env")));
     }
-    @Test void productionGateConstantsAreFixedAndClassDirectoryHarnessIsRejected() {
-        assertEquals(Path.of("D:/codextest/TaoPlanAgent/.env"),PublicBenchmarkMain.FIXED_ENV);
+    @Test void productionGateConstantsAreFixedAndClassDirectoryHarnessIsRejected() throws Exception {
+        assertEquals("paicli.public.solve.env",PublicBenchmarkMain.LIVE_ENV_PROPERTY);
+        String previous=System.getProperty(PublicBenchmarkMain.LIVE_ENV_PROPERTY);
+        try {
+            System.clearProperty(PublicBenchmarkMain.LIVE_ENV_PROPERTY);
+            var missing=assertThrows(IllegalArgumentException.class,PublicBenchmarkMain::resolveLiveEnvFile);
+            assertEquals("public_solve_key_rejected",missing.getMessage());assertNull(missing.getCause());
+            System.setProperty(PublicBenchmarkMain.LIVE_ENV_PROPERTY,"   ");
+            var blank=assertThrows(IllegalArgumentException.class,PublicBenchmarkMain::resolveLiveEnvFile);
+            assertEquals("public_solve_key_rejected",blank.getMessage());assertNull(blank.getCause());
+            System.setProperty(PublicBenchmarkMain.LIVE_ENV_PROPERTY,".env");
+            var relative=assertThrows(IllegalArgumentException.class,PublicBenchmarkMain::resolveLiveEnvFile);
+            assertEquals("public_solve_key_rejected",relative.getMessage());assertNull(relative.getCause());
+            Path env=temp.resolve("explicit.env").toAbsolutePath();
+            Files.writeString(env,"GLM_API_KEY="+KEY_CANARY+"\n");
+            System.setProperty(PublicBenchmarkMain.LIVE_ENV_PROPERTY,env.toString());
+            assertEquals(env,PublicBenchmarkMain.resolveLiveEnvFile());
+            assertEquals(KEY_CANARY,PublicBenchmarkMain.readGlmKey(PublicBenchmarkMain.resolveLiveEnvFile()));
+        } finally {
+            if(previous==null)System.clearProperty(PublicBenchmarkMain.LIVE_ENV_PROPERTY);
+            else System.setProperty(PublicBenchmarkMain.LIVE_ENV_PROPERTY,previous);
+        }
         assertThrows(Exception.class,PublicBenchmarkMain::runningJarSha256);
     }
 }

@@ -53,11 +53,12 @@ if ($null -ne $pathJava) {
     }
 }
 
-$localFallbackHome = 'D:\Java\jdk-17.0.20.1+1'
-$javaCandidates += [pscustomobject]@{
-    Source = 'local compatibility fallback'
-    Home = $localFallbackHome
-    Executable = Join-Path $localFallbackHome 'bin\java.exe'
+if (-not [string]::IsNullOrWhiteSpace($env:TAOPLAN_JDK_HOME)) {
+    $javaCandidates += [pscustomobject]@{
+        Source = 'TAOPLAN_JDK_HOME'
+        Home = $env:TAOPLAN_JDK_HOME
+        Executable = Join-Path $env:TAOPLAN_JDK_HOME 'bin\java.exe'
+    }
 }
 
 $selectedJava = $null

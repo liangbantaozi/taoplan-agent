@@ -137,9 +137,9 @@ public final class PublicBenchmarkMain {
         return java.util.Map.copyOf(values);
     }
 
-    // ---- S4-a live pilot entry: every gate passes before the single fixed key is read into memory. ----
+    // ---- S4-a live pilot entry: every gate passes before the explicitly configured dotenv key is read into memory. ----
     static final String LIVE_PURPOSE="live-pilot";
-    static final Path FIXED_ENV=Path.of("D:/codextest/TaoPlanAgent/.env");
+    static final String LIVE_ENV_PROPERTY="paicli.public.solve.env";
     static final String LIVE_REJECTED="public_solve_live_rejected", LIVE_FAILED="public_solve_live_failed";
     @FunctionalInterface interface KeyReader { String read() throws Exception; }
     @FunctionalInterface interface HarnessIdentity { String runningJarSha256() throws Exception; }
@@ -149,10 +149,20 @@ public final class PublicBenchmarkMain {
     }
     record LiveDependencies(HarnessIdentity harness, KeyReader keys, TransportFactory transports, LiveExecutor executor) {
         static LiveDependencies production() {
-            return new LiveDependencies(PublicBenchmarkMain::runningJarSha256,()->readGlmKey(FIXED_ENV),PublicBenchmarkGlmTransport::new,
+            return new LiveDependencies(PublicBenchmarkMain::runningJarSha256,()->readGlmKey(resolveLiveEnvFile()),PublicBenchmarkGlmTransport::new,
                     (plan,transport)->new PublicBenchmarkAgentPipelineRunner().runSolve(plan,transport,
                             PublicBenchmarkModelBroker::startMinimal,PublicBenchmarkRunner::runDockerControl));
         }
+    }
+    /** Resolves the operator-supplied absolute dotenv path from -Dpaicli.public.solve.env; missing or relative paths fail closed. */
+    static Path resolveLiveEnvFile() {
+        try {
+            String raw=System.getProperty(LIVE_ENV_PROPERTY);
+            if(raw==null || raw.isBlank())throw new IllegalArgumentException();
+            Path path=Path.of(raw.trim());
+            if(!path.isAbsolute())throw new IllegalArgumentException();
+            return path;
+        } catch(Exception ignored) {throw new IllegalArgumentException("public_solve_key_rejected");}
     }
     static java.util.Map<String,String> liveArguments(String[] args) {
         try {
