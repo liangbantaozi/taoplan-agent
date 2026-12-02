@@ -32,6 +32,7 @@ final class CliCommandParser {
         RESTORE_SNAPSHOT,
         MCP_LIST,
         MCP_RESTART,
+        MCP_LOGIN,
         MCP_LOGS,
         MCP_DISABLE,
         MCP_ENABLE,
@@ -310,6 +311,9 @@ final class CliCommandParser {
 
         if (trimmed.regionMatches(true, 0, "/mcp restart ", 0, 13)) {
             return new ParsedCommand(CommandType.MCP_RESTART, trimmed.substring(13).trim());
+        }
+        if (trimmed.regionMatches(true, 0, "/mcp login ", 0, 11)) {
+            return new ParsedCommand(CommandType.MCP_LOGIN, trimmed.substring(11).trim());
         }
 
         if (trimmed.regionMatches(true, 0, "/mcp logs ", 0, 10)) {

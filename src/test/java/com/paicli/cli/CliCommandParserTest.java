@@ -400,6 +400,9 @@ class CliCommandParserTest {
 
     @Test
     void parsesMcpCommands() {
+        var login = CliCommandParser.parse("/mcp login calendar");
+        assertEquals(CliCommandParser.CommandType.MCP_LOGIN, login.type());
+        assertEquals("calendar", login.payload());
         assertEquals(CliCommandParser.CommandType.MCP_LIST, CliCommandParser.parse("/mcp").type());
         assertEquals(CliCommandParser.CommandType.MCP_RESTART, CliCommandParser.parse("/mcp restart filesystem").type());
         assertEquals("filesystem", CliCommandParser.parse("/mcp restart filesystem").payload());

@@ -11,6 +11,10 @@ public interface McpTransport extends AutoCloseable {
 
     void onReceive(Consumer<JsonNode> listener);
 
+    /** Unexpected end of the receive channel; late subscribers are notified as well. */
+    default void onDisconnect(Runnable listener) {
+    }
+
     default List<String> stderrLines() {
         return List.of();
     }

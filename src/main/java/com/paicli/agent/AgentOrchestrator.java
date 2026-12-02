@@ -140,9 +140,13 @@ public class AgentOrchestrator {
      * 运行多 Agent 协作任务
      */
     public String run(String userInput) {
+        return run(userInput, TeamRunBudget.fromSystemProperties());
+    }
+
+    public String run(String userInput, TeamRunBudget budget) {
         log.info("Multi-Agent run started: inputLength={}", userInput == null ? 0 : userInput.length());
         userTaskContext = userInput == null ? "" : userInput.trim();
-        teamRunBudget = TeamRunBudget.fromSystemProperties();
+        teamRunBudget = java.util.Objects.requireNonNull(budget);
         setTeamRunBudget(teamRunBudget);
         RunTraceCollector trace = toolRegistry.getTraceCollector();
         if (trace != null) {

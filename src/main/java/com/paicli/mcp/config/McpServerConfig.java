@@ -15,6 +15,16 @@ public class McpServerConfig {
     private String url;
     private Map<String, String> headers = new LinkedHashMap<>();
     private boolean disabled;
+    private boolean autoRestart;
+    private boolean sampling;
+    private com.paicli.mcp.oauth.McpOAuthConfig oauth;
+
+    public boolean isAutoRestart() { return autoRestart; }
+    public void setAutoRestart(boolean autoRestart) { this.autoRestart = autoRestart; }
+    public boolean isSampling() { return sampling; }
+    public void setSampling(boolean sampling) { this.sampling = sampling; }
+    public com.paicli.mcp.oauth.McpOAuthConfig getOauth() { return oauth; }
+    public void setOauth(com.paicli.mcp.oauth.McpOAuthConfig oauth) { this.oauth = oauth; }
 
     public String getCommand() {
         return command;

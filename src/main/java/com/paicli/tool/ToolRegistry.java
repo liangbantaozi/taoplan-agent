@@ -1106,6 +1106,10 @@ public class ToolRegistry {
     }
 
     String webSearch(String query, int topK) {
+        return webSearch(query, topK, ToolAccessContext.unrestricted());
+    }
+
+    private String webSearch(String query, int topK, ToolAccessContext context) {
         if (query == null || query.isBlank()) {
             return "搜索关键词不能为空";
         }
@@ -1114,7 +1118,7 @@ public class ToolRegistry {
             args.put("query", query.trim());
             putIfStepToolAccepts(STEP_SEARCH_TOOL, args, topK,
                     "top_k", "topK", "max_results", "num_results", "limit", "count");
-            ToolOutput output = executeToolOutput(STEP_SEARCH_TOOL, args.toString());
+            ToolOutput output = executeToolOutput(STEP_SEARCH_TOOL, args.toString(), context);
             if (isUsableMcpOutput(output)) {
                 return "🔍 [StepSearch] " + query.trim() + "\n\n" + output.text().trim();
             }
@@ -1169,6 +1173,10 @@ public class ToolRegistry {
     }
 
     String webFetch(String url, int maxChars) {
+        return webFetch(url, maxChars, ToolAccessContext.unrestricted());
+    }
+
+    private String webFetch(String url, int maxChars, ToolAccessContext context) {
         if (url == null || url.isBlank()) {
             return "URL 不能为空";
         }
@@ -1186,7 +1194,7 @@ public class ToolRegistry {
             args.put("url", url.trim());
             putIfStepToolAccepts(STEP_FETCH_TOOL, args, maxChars,
                     "max_chars", "maxChars", "limit", "max_length", "maxLength");
-            ToolOutput output = executeToolOutput(STEP_FETCH_TOOL, args.toString());
+            ToolOutput output = executeToolOutput(STEP_FETCH_TOOL, args.toString(), context);
             if (isUsableMcpOutput(output)) {
                 return "🌐 [StepSearch] 抓取: " + url.trim() + "\n\n" + output.text().trim();
             }
@@ -1420,6 +1428,10 @@ public class ToolRegistry {
 
         try {
             McpRegisteredTool mcpTool = mcpTools.get(name);
+            // 通知刷新可能在首次分类后替换注册项。按即将调用的实例重新检查角色权限。
+            if (mcpTool != null) {
+                permissionLevel = mcpTool.permissionLevel();
+            }
             ToolAccessDecision accessDecision = review && mcpTool != null
                     ? ToolAccessDecision.deny(permissionLevel, "PR_REVIEWER 不允许调用 MCP 工具")
                     : ToolPermissionPolicy.check(context, name, argumentsJson, permissionLevel);
@@ -1464,7 +1476,11 @@ public class ToolRegistry {
             Map<String, String> argMap = new HashMap<>();
             args.fields().forEachRemaining(entry ->
                     argMap.put(entry.getKey(), entry.getValue().asText()));
-            String result = review ? executeReviewTool(tool, argMap) : tool.executor().execute(argMap);
+            String result = switch (name) {
+                case "web_search" -> webSearch(argMap.get("query"), parseInt(argMap.get("top_k"), 5), context);
+                case "web_fetch" -> webFetch(argMap.get("url"), parseInt(argMap.get("max_chars"), DEFAULT_FETCH_MAX_CHARS), context);
+                default -> review ? executeReviewTool(tool, argMap) : tool.executor().execute(argMap);
+            };
             if (shouldAudit) {
                 auditLog.record(AuditLog.AuditEntry.allow(
                         name, argumentsJson, elapsedMillis(start), auditMetadata,

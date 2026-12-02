@@ -27,7 +27,14 @@ public class StdioTransport implements McpTransport {
     private final List<Consumer<JsonNode>> listeners = new CopyOnWriteArrayList<>();
     private final ArrayDeque<String> stderrRing = new ArrayDeque<>();
     private final Object stderrLock = new Object();
-    private volatile boolean closed;
+    private final java.util.concurrent.CompletableFuture<Void> disconnected = new java.util.concurrent.CompletableFuture<>();
+    private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.locks.ReentrantLock writerLock = new java.util.concurrent.locks.ReentrantLock();
+
+    @Override
+    public void onDisconnect(Runnable listener) {
+        disconnected.thenRun(listener);
+    }
 
     public StdioTransport(String command, List<String> args, Map<String, String> env, Path workingDir) throws IOException {
         List<String> commandLine = new ArrayList<>();
@@ -49,13 +56,23 @@ public class StdioTransport implements McpTransport {
     }
 
     @Override
-    public synchronized void send(JsonNode message) throws IOException {
-        if (closed) {
-            throw new IOException("MCP stdio transport already closed");
+    public void send(JsonNode message) throws IOException {
+        try {
+            writerLock.lock();
+            try {
+                if (closed.get() || disconnected.isDone()) {
+                    throw new IOException("MCP stdio transport already closed");
+                }
+                stdin.write(MAPPER.writeValueAsString(message));
+                stdin.newLine();
+                stdin.flush();
+            } finally {
+                writerLock.unlock();
+            }
+        } catch (IOException e) {
+            disconnected.complete(null);
+            throw e;
         }
-        stdin.write(MAPPER.writeValueAsString(message));
-        stdin.newLine();
-        stdin.flush();
     }
 
     @Override
@@ -84,12 +101,18 @@ public class StdioTransport implements McpTransport {
 
     @Override
     public void close() {
-        closed = true;
-        // 关 stdin 让子进程读到 EOF，给一次优雅退出窗口（1 秒）。
-        // shutdown 通知由 McpClient.close 在调本方法之前发出，子进程拿到 EOF 后通常会立即退出。
-        try {
-            stdin.close();
-        } catch (IOException ignored) {
+        if (!closed.compareAndSet(false, true)) return;
+        disconnected.complete(null);
+        // A blocked write to a full child pipe must not hold up disable or CLI exit.
+        if (writerLock.tryLock()) {
+            try {
+                stdin.close();
+            } catch (IOException ignored) {
+            } finally {
+                writerLock.unlock();
+            }
+        } else {
+            process.destroyForcibly();
         }
         try {
             if (process.waitFor(1, TimeUnit.SECONDS)) {
@@ -127,7 +150,11 @@ public class StdioTransport implements McpTransport {
                     }
                 }
             } catch (Exception e) {
-                appendStderr("[paicli] stdout reader stopped: " + e.getMessage());
+                appendStderr("[paicli] stdout reader stopped");
+            } finally {
+                if (!closed.get()) {
+                    disconnected.complete(null);
+                }
             }
         }, "paicli-mcp-stdio-stdout");
         thread.setDaemon(true);

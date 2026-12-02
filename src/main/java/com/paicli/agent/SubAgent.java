@@ -11,6 +11,7 @@ import com.paicli.prompt.PromptAssembler;
 import com.paicli.prompt.PromptContext;
 import com.paicli.prompt.PromptMode;
 import com.paicli.prompt.ProjectMemoryLoader;
+import com.paicli.runtime.CancellationContext;
 import com.paicli.skill.SkillContextBuffer;
 import com.paicli.skill.SkillIndexFormatter;
 import com.paicli.skill.SkillRegistry;
@@ -86,6 +87,36 @@ public class SubAgent {
     /** 仅由 Team 编排器设置；普通 ReAct / 单独 SubAgent 不受该预算影响。 */
     public void setTeamRunBudget(TeamRunBudget teamRunBudget) {
         this.teamRunBudget = teamRunBudget;
+        // 摘要也可能调用模型，启用 sampling 后必须走同一份预算。
+        historyCompactor.setLlmClient(teamRunBudget != null && teamRunBudget.requiresMeteredResponses()
+                ? new LlmClient() {
+                    @Override
+                    public ChatResponse chat(List<Message> messages, List<Tool> tools) throws IOException {
+                        return chat(messages, tools, StreamListener.NO_OP);
+                    }
+
+                    @Override
+                    public ChatResponse chat(List<Message> messages, List<Tool> tools, StreamListener listener)
+                            throws IOException {
+                        if (CancellationContext.isCancelled() || !teamRunBudget.tryReserveLlmCall()) {
+                            throw new IOException("Team 摘要调用已取消或超出预算");
+                        }
+                        ChatResponse response;
+                        try {
+                            response = llmClient.chat(messages, tools, listener);
+                        } catch (IOException | RuntimeException e) {
+                            teamRunBudget.recordFailedLlmCall();
+                            throw e;
+                        }
+                        if (!teamRunBudget.recordLlmResponse(response)) {
+                            throw new IOException(teamRunBudget.exhaustedReason());
+                        }
+                        return response;
+                    }
+
+                    @Override public String getModelName() { return llmClient.getModelName(); }
+                    @Override public String getProviderName() { return llmClient.getProviderName(); }
+                } : llmClient);
     }
 
     /**
@@ -202,6 +233,10 @@ public class SubAgent {
 
         // 与 Agent.java 对称：主退出条件 = LLM 自决，budget 仅在 token / 停滞 / 硬轮数兜底。
         while (true) {
+            if (CancellationContext.isCancelled()) {
+                streamRenderer.finish();
+                return AgentMessage.error(name, role, "用户取消");
+            }
             if (teamRunBudget != null && !teamRunBudget.checkWithinBudget()) {
                 streamRenderer.finish();
                 return AgentMessage.error(name, role, teamRunBudget.exhaustedReason());
@@ -223,6 +258,10 @@ public class SubAgent {
             maybeCompactHistory(out);
 
             try {
+                if (CancellationContext.isCancelled()) {
+                    streamRenderer.finish();
+                    return AgentMessage.error(name, role, "用户取消");
+                }
                 if (teamRunBudget != null && !teamRunBudget.tryReserveLlmCall()) {
                     streamRenderer.finish();
                     return AgentMessage.error(name, role, teamRunBudget.exhaustedReason());
@@ -277,6 +316,7 @@ public class SubAgent {
                 return AgentMessage.result(name, role, response.content());
 
             } catch (IOException e) {
+                if (teamRunBudget != null) teamRunBudget.recordFailedLlmCall();
                 log.error("[{}] LLM call failed", name, e);
                 streamRenderer.finish();
                 return AgentMessage.error(name, role, "LLM 调用失败: " + e.getMessage());

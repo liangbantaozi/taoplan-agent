@@ -27,6 +27,7 @@ public final class TeamRunBudget {
     private final AtomicInteger toolCalls = new AtomicInteger();
     private final AtomicLong totalTokens = new AtomicLong();
     private volatile String exhaustedReason;
+    private boolean requireUsage;
 
     public TeamRunBudget(int maxLlmCalls, long maxTotalTokens, int maxToolCalls, long maxElapsedMillis) {
         this.maxLlmCalls = requirePositive(maxLlmCalls, "maxLlmCalls");
@@ -44,12 +45,12 @@ public final class TeamRunBudget {
         );
     }
 
-    public boolean tryReserveLlmCall() {
+    public synchronized boolean tryReserveLlmCall() {
         return tryReserve(llmCalls, 1, maxLlmCalls,
                 "Team LLM 调用次数达到上限（%d / %d）".formatted(maxLlmCalls, maxLlmCalls));
     }
 
-    public boolean tryReserveToolCalls(int count) {
+    public synchronized boolean tryReserveToolCalls(int count) {
         if (count <= 0) {
             return checkWithinBudget();
         }
@@ -58,11 +59,31 @@ public final class TeamRunBudget {
     }
 
     /** 记录本次 provider 返回的实际 usage；cached token 已包含在 input token 中，不重复累计。 */
-    public boolean recordLlmResponse(LlmClient.ChatResponse response) {
+    public synchronized boolean recordLlmResponse(LlmClient.ChatResponse response) {
+        if (requireUsage && (response == null || response.inputTokens() <= 0 || response.outputTokens() <= 0)) {
+            stopForUnknownUsage();
+            return false;
+        }
         if (response != null) {
-            totalTokens.addAndGet(Math.max(0, response.inputTokens()) + Math.max(0, response.outputTokens()));
+            totalTokens.addAndGet((long) Math.max(0, response.inputTokens()) + Math.max(0, response.outputTokens()));
         }
         return checkWithinBudget();
+    }
+
+    public synchronized void requireMeteredResponses() {
+        requireUsage = true;
+    }
+
+    synchronized boolean requiresMeteredResponses() {
+        return requireUsage;
+    }
+
+    void recordFailedLlmCall() {
+        if (requiresMeteredResponses()) stopForUnknownUsage();
+    }
+
+    public void stopForUnknownUsage() {
+        exhaust("Team 模型用量未知，已停止后续调用");
     }
 
     public boolean checkWithinBudget() {

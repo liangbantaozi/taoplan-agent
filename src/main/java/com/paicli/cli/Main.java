@@ -678,6 +678,12 @@ public class Main {
                         renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                         continue;
                     }
+                    case MCP_LOGIN -> {
+                        printMcpCommandResult(ui, mcpServerManager.login(command.payload(),
+                                uri -> ui.println("请在浏览器中打开此地址完成授权：\n" + uri.toASCIIString())));
+                        renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
+                        continue;
+                    }
                     case MCP_LOGS -> {
                         printMcpCommandResult(ui, mcpServerManager.logs(command.payload()));
                         continue;
@@ -860,7 +866,9 @@ public class Main {
                         AgentOrchestrator orchestrator = createTeamAgent(activeClient, reactAgent, ui);
                         orchestrator.setExternalContextSupplier(mcpServerManager::resourceIndexForPrompt);
                         orchestrator.setSkillSystem(skillRegistry, skillContextBuffer);
-                        return orchestrator.run(taskInput);
+                        return TeamSamplingRun.execute(mcpServerManager, activeClient,
+                                !java.awt.GraphicsEnvironment.isHeadless(), SamplingApprovalDialog::confirm,
+                                budget -> orchestrator.run(taskInput, budget));
                     };
                 } else {
                     snapshotMode = "react";
@@ -1619,6 +1627,7 @@ public class Main {
                 new SlashCommandHint("/task log ", "/task log <task_id>", "查看后台任务结果"),
                 new SlashCommandHint("/mcp", "/mcp", "查看 MCP server 状态"),
                 new SlashCommandHint("/mcp restart ", "/mcp restart <name>", "重启 MCP server"),
+                new SlashCommandHint("/mcp login ", "/mcp login <name>", "授权 HTTP MCP server"),
                 new SlashCommandHint("/mcp logs ", "/mcp logs <name>", "查看 MCP server 日志"),
                 new SlashCommandHint("/mcp disable ", "/mcp disable <name>", "禁用 MCP server"),
                 new SlashCommandHint("/mcp enable ", "/mcp enable <name>", "启用 MCP server"),

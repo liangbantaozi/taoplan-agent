@@ -76,6 +76,22 @@ public final class ToolPermissionPolicy {
     }
 
     public static ToolPermissionLevel classifyMcp(McpToolDescriptor descriptor) {
+        ToolPermissionLevel baseline = classifyMcpByName(descriptor);
+        if (baseline != ToolPermissionLevel.READ_ONLY || descriptor.annotations() == null) {
+            return baseline;
+        }
+        JsonNode hints = descriptor.annotations();
+        if (hints.path("openWorldHint").isBoolean() && hints.path("openWorldHint").booleanValue()) {
+            return ToolPermissionLevel.EXTERNAL_SIDE_EFFECT;
+        }
+        if ((hints.path("destructiveHint").isBoolean() && hints.path("destructiveHint").booleanValue())
+                || (hints.path("readOnlyHint").isBoolean() && !hints.path("readOnlyHint").booleanValue())) {
+            return ToolPermissionLevel.WRITE;
+        }
+        return baseline;
+    }
+
+    private static ToolPermissionLevel classifyMcpByName(McpToolDescriptor descriptor) {
         if (descriptor == null) {
             return ToolPermissionLevel.EXTERNAL_SIDE_EFFECT;
         }

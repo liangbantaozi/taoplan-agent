@@ -40,6 +40,12 @@ public class McpResourceCache {
         return resources;
     }
 
+    public void removeServer(String serverName) {
+        byServer.remove(serverName);
+        staleServers.remove(serverName);
+        staleUrisByServer.remove(serverName);
+    }
+
     public void invalidateServer(String serverName) {
         if (serverName != null && !serverName.isBlank()) {
             staleServers.add(serverName);
