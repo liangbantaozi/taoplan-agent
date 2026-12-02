@@ -66,6 +66,10 @@ public class ToolRegistry {
     private static final int MAX_PARALLEL_TOOLS = 4;
     private static final int MAX_COMMAND_OUTPUT_CHARS = 8_000;
     private static final int MAX_READ_FILE_LINES = 2_000;
+    private static final int DEFAULT_UNRANGED_READ_MAX_LINES = 400;
+    private static final int DEFAULT_UNRANGED_READ_MAX_CHARS = 32_768;
+    private static final int MAX_RANGED_READ_CHARS = 65_536;
+    private static final long MAX_LINE_COUNT_SCAN_BYTES = 10L * 1024L * 1024L;
     private static final int MAX_GREP_RESULTS = 200;
     private static final int MAX_GREP_CONTEXT_LINES = 5;
     private static final int DEFAULT_GREP_MAX_CHARS = 24_000;
@@ -245,11 +249,11 @@ public class ToolRegistry {
         // read_file 工具
         tools.put("read_file", new Tool(
                 "read_file",
-                "读取文件内容（仅限项目根目录之内）；可用 offset/limit 按行读取，避免把大文件整段塞进上下文",
+                "读取文件内容（仅限项目根目录之内）；省略 offset/limit 时在安全上限内读取全文，大文件自动截断并提示使用 offset/limit 分段读取",
                 createParameters(
                         new Param("path", "string", "文件路径", true),
-                        new Param("offset", "integer", "起始行号，1 表示第一行；省略时读取全文", false),
-                        new Param("limit", "integer", "最多读取多少行；省略时读取全文，最大 2000 行", false)
+                        new Param("offset", "integer", "起始行号，1 表示第一行；省略时在安全上限内读取全文", false),
+                        new Param("limit", "integer", "最多读取多少行；省略时在安全上限内读取全文，显式指定最大 2000 行", false)
                 ),
                 args -> readFile(args, false)
         ));
@@ -375,30 +379,231 @@ public class ToolRegistry {
         }
         boolean ranged = args.containsKey("offset") || args.containsKey("limit");
         if (!ranged) {
-            return "文件内容:\n" + Files.readString(file);
+            return readUnrangedFile(file);
+        }
+        return readRangedFile(file, args);
+    }
+
+    private String readUnrangedFile(Path file) throws IOException {
+        List<String> lines = new ArrayList<>();
+        StringBuilder rawContent = new StringBuilder();
+        boolean truncated = false;
+        boolean lastLineTruncated = false;
+
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            while (true) {
+                if (lines.size() >= DEFAULT_UNRANGED_READ_MAX_LINES) {
+                    if (reader.read() != -1) {
+                        truncated = true;
+                    }
+                    break;
+                }
+                int remainingChars = DEFAULT_UNRANGED_READ_MAX_CHARS - rawContent.length();
+                if (remainingChars <= 0) {
+                    if (reader.read() != -1) {
+                        truncated = true;
+                    }
+                    break;
+                }
+                ReadLineChunk chunk = readBoundedLine(reader, remainingChars);
+                if (chunk.eof()) {
+                    break;
+                }
+                if (chunk.hitCharCap()) {
+                    lines.add(chunk.text());
+                    truncated = true;
+                    lastLineTruncated = true;
+                    break;
+                }
+                int addedRawLen = chunk.text().length() + chunk.lineEnding().length();
+                if (rawContent.length() + addedRawLen > DEFAULT_UNRANGED_READ_MAX_CHARS) {
+                    lines.add(chunk.text());
+                    truncated = true;
+                    break;
+                }
+                lines.add(chunk.text());
+                rawContent.append(chunk.text()).append(chunk.lineEnding());
+            }
         }
 
-        int offset = Math.max(1, parseInt(args.get("offset"), 1));
-        int limit = Math.max(1, Math.min(parseInt(args.get("limit"), 200), MAX_READ_FILE_LINES));
-        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-        int total = lines.size();
-        if (offset > total) {
-            return "文件内容: " + file.getFileName() + " 共 " + total + " 行，offset 超出范围";
+        if (!truncated) {
+            return "文件内容:\n" + rawContent;
         }
 
-        int from = offset - 1;
-        int to = Math.min(from + limit, total);
+        int shownLines = lines.size();
+        int nextOffset = shownLines + 1;
         StringBuilder sb = new StringBuilder();
         sb.append("文件内容: ").append(file.getFileName())
-                .append(" (lines ").append(offset).append("-").append(to)
-                .append(" of ").append(total).append(")\n");
-        for (int i = from; i < to; i++) {
-            sb.append(String.format("%5d | %s%n", i + 1, lines.get(i)));
+                .append(" (lines 1-").append(shownLines)
+                .append("，已按默认上限截断)\n");
+        for (int i = 0; i < shownLines; i++) {
+            String lineText = lines.get(i);
+            if (lastLineTruncated && i == shownLines - 1) {
+                lineText = lineText + "...(当前行已截断)";
+            }
+            sb.append(String.format("%5d | %s%n", i + 1, lineText));
         }
-        if (to < total) {
+        sb.append("...(文件过大，已截断；请使用 offset=").append(nextOffset).append(" 和 limit 分段读取)");
+        return sb.toString().trim();
+    }
+
+    private String readRangedFile(Path file, Map<String, String> args) throws IOException {
+        int offset = Math.max(1, parseInt(args.get("offset"), 1));
+        int limit = Math.max(1, Math.min(parseInt(args.get("limit"), 200), MAX_READ_FILE_LINES));
+
+        List<String> selectedLines = new ArrayList<>();
+        int lineNo = 0;
+        int collectedChars = 0;
+        boolean truncatedByChars = false;
+        boolean lastLineTruncated = false;
+        boolean hasMoreLines = false;
+        int totalLines = -1;
+
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            while (lineNo < offset - 1) {
+                if (!skipLine(reader)) {
+                    return "文件内容: " + file.getFileName() + " 共 " + lineNo + " 行，offset 超出范围";
+                }
+                lineNo++;
+            }
+
+            while (selectedLines.size() < limit) {
+                int remainingChars = MAX_RANGED_READ_CHARS - collectedChars;
+                if (remainingChars <= 0) {
+                    if (reader.read() != -1) {
+                        hasMoreLines = true;
+                        truncatedByChars = true;
+                    }
+                    break;
+                }
+                ReadLineChunk chunk = readBoundedLine(reader, remainingChars);
+                if (chunk.eof()) {
+                    break;
+                }
+                lineNo++;
+                if (chunk.hitCharCap()) {
+                    selectedLines.add(chunk.text());
+                    truncatedByChars = true;
+                    lastLineTruncated = true;
+                    hasMoreLines = true;
+                    break;
+                }
+                selectedLines.add(chunk.text());
+                collectedChars += chunk.text().length() + 1;
+            }
+
+            if (selectedLines.isEmpty()) {
+                return "文件内容: " + file.getFileName() + " 共 " + lineNo + " 行，offset 超出范围";
+            }
+
+            if (!truncatedByChars) {
+                long fileSize = Files.size(file);
+                if (fileSize <= MAX_LINE_COUNT_SCAN_BYTES) {
+                    int total = lineNo;
+                    while (skipLine(reader)) {
+                        total++;
+                    }
+                    totalLines = total;
+                    hasMoreLines = total > lineNo;
+                } else {
+                    hasMoreLines = reader.read() != -1;
+                }
+            }
+        }
+
+        int to = offset + selectedLines.size() - 1;
+        StringBuilder sb = new StringBuilder();
+        sb.append("文件内容: ").append(file.getFileName())
+                .append(" (lines ").append(offset).append("-").append(to);
+        if (totalLines >= 0) {
+            sb.append(" of ").append(totalLines);
+        } else if (truncatedByChars) {
+            sb.append("，已按单次字符上限截断");
+        }
+        sb.append(")\n");
+        for (int i = 0; i < selectedLines.size(); i++) {
+            String lineText = selectedLines.get(i);
+            if (lastLineTruncated && i == selectedLines.size() - 1) {
+                lineText = lineText + "...(当前行已截断)";
+            }
+            sb.append(String.format("%5d | %s%n", offset + i, lineText));
+        }
+        if (truncatedByChars) {
+            sb.append("...(单次读取超过 ").append(MAX_RANGED_READ_CHARS)
+                    .append(" 字符上限已截断；请使用 offset=").append(to + 1)
+                    .append(" 和较小的 limit 继续读取)");
+        } else if (hasMoreLines) {
             sb.append("...(已截断，可用 offset=").append(to + 1).append(" 继续读取)");
         }
         return sb.toString().trim();
+    }
+
+    private record ReadLineChunk(String text, String lineEnding, boolean hitCharCap, boolean eof) {
+    }
+
+    private static ReadLineChunk readBoundedLine(BufferedReader reader, int maxLineChars) throws IOException {
+        int first = reader.read();
+        if (first == -1) {
+            return new ReadLineChunk(null, "", false, true);
+        }
+        StringBuilder line = new StringBuilder();
+        int ch = first;
+        boolean hitCap = false;
+        String lineEnding = "";
+        while (ch != -1) {
+            if (ch == '\n') {
+                lineEnding = "\n";
+                break;
+            }
+            if (ch == '\r') {
+                reader.mark(1);
+                int next = reader.read();
+                if (next == '\n') {
+                    lineEnding = "\r\n";
+                } else {
+                    lineEnding = "\r";
+                    if (next != -1) {
+                        reader.reset();
+                    }
+                }
+                break;
+            }
+            if (line.length() < maxLineChars) {
+                line.append((char) ch);
+            } else {
+                if (line.length() > 0
+                        && Character.isHighSurrogate(line.charAt(line.length() - 1))
+                        && Character.isLowSurrogate((char) ch)) {
+                    line.setLength(line.length() - 1);
+                }
+                hitCap = true;
+                break;
+            }
+            ch = reader.read();
+        }
+        return new ReadLineChunk(line.toString(), lineEnding, hitCap, false);
+    }
+
+    private static boolean skipLine(BufferedReader reader) throws IOException {
+        int ch = reader.read();
+        if (ch == -1) {
+            return false;
+        }
+        while (ch != -1) {
+            if (ch == '\n') {
+                return true;
+            }
+            if (ch == '\r') {
+                reader.mark(1);
+                int next = reader.read();
+                if (next != -1 && next != '\n') {
+                    reader.reset();
+                }
+                return true;
+            }
+            ch = reader.read();
+        }
+        return true;
     }
 
     private String globFiles(Map<String, String> args, boolean review) {

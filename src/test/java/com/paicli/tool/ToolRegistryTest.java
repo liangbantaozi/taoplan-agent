@@ -635,6 +635,89 @@ class ToolRegistryTest {
         assertTrue(result.contains("长期记忆(global)"));
     }
 
+    @Test
+    void shouldKeepExactRawFormatForSmallFileWithoutOffsetOrLimit(@TempDir Path tempDir) throws Exception {
+        String raw = "class Small {\n  String note = \"保持原样\";\n}\n";
+        Files.writeString(tempDir.resolve("Small.java"), raw);
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        String result = registry.executeTool("read_file", "{\"path\":\"Small.java\"}");
+
+        assertEquals("文件内容:\n" + raw, result);
+        assertFalse(result.contains("已按默认上限截断"));
+    }
+
+    @Test
+    void shouldTruncateUnrangedFileExceeding400LinesWithContinueHint(@TempDir Path tempDir) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i <= 450; i++) {
+            sb.append("line-content-").append(i).append('\n');
+        }
+        Files.writeString(tempDir.resolve("ManyLines.txt"), sb.toString());
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        String result = registry.executeTool("read_file", "{\"path\":\"ManyLines.txt\"}");
+
+        assertTrue(result.contains("lines 1-400"), result);
+        assertTrue(result.contains("已按默认上限截断"), result);
+        assertTrue(result.contains("offset=401"), result);
+        assertTrue(result.contains("line-content-400"));
+        assertFalse(result.contains("line-content-401"));
+    }
+
+    @Test
+    void shouldSafelyTruncateOverlongSingleLineAtSurrogateBoundary(@TempDir Path tempDir) throws Exception {
+        // 32,767 个 'a' + 代理对 emoji（占索引 32767..32768，正好跨 32,768 边界）+ 600 个 'b'
+        String rocket = "\uD83D\uDE80";
+        String overlongLine = "a".repeat(32_767) + rocket + "b".repeat(600);
+        Files.writeString(tempDir.resolve("SingleLongLine.txt"), overlongLine);
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        String result = registry.executeTool("read_file", "{\"path\":\"SingleLongLine.txt\"}");
+
+        assertTrue(result.contains("已按默认上限截断"));
+        assertTrue(result.contains("当前行已截断"));
+        assertTrue(result.contains("offset=2"));
+        assertNoUnpairedSurrogates(result);
+    }
+
+    @Test
+    void shouldTruncateRangedReadWhenCumulativeCharsExceed65536(@TempDir Path tempDir) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        String payload = "x".repeat(1_000);
+        for (int i = 1; i <= 100; i++) {
+            sb.append("L").append(i).append(':').append(payload).append('\n');
+        }
+        Files.writeString(tempDir.resolve("HugeRange.txt"), sb.toString());
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+
+        String result = registry.executeTool("read_file",
+                "{\"path\":\"HugeRange.txt\",\"offset\":1,\"limit\":100}");
+
+        assertTrue(result.contains("已按单次字符上限截断"), result);
+        assertTrue(result.contains("65536"), result);
+        assertTrue(result.contains("offset="), result);
+        assertFalse(result.contains("L100:"), "超出 65,536 字符后的尾部行不应被包含");
+        assertNoUnpairedSurrogates(result);
+    }
+
+    private static void assertNoUnpairedSurrogates(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (Character.isHighSurrogate(ch)) {
+                assertTrue(i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1)),
+                        "发现孤立高代理字符于索引 " + i);
+                i++;
+            } else {
+                assertFalse(Character.isLowSurrogate(ch), "发现孤立低代理字符于索引 " + i);
+            }
+        }
+    }
+
     private static void restoreSystemProperty(String key, String previous) {
         if (previous == null) {
             System.clearProperty(key);
