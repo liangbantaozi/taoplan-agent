@@ -10,7 +10,13 @@ import okio.BufferedSource;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
 
@@ -26,6 +32,11 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
             .writeTimeout(readTimeoutSeconds("paicli.llm.write.timeout.seconds", 60), TimeUnit.SECONDS)
             .callTimeout(readTimeoutSeconds("paicli.llm.call.timeout.seconds", 600), TimeUnit.SECONDS)
             .build();
+    private static final ExecutorService SAMPLING_IO = Executors.newCachedThreadPool(task -> {
+        Thread thread = new Thread(task, "paicli-mcp-sampling-model");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private static long readTimeoutSeconds(String key, long defaultValue) {
         String raw = System.getProperty(key);
@@ -45,6 +56,68 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
     protected abstract String getModel();
 
     protected abstract String getApiKey();
+
+    @Override
+    public ChatResponse sampleText(List<Message> messages, int maxTokens, BooleanSupplier active) throws IOException {
+        if (!supportsSampling() || maxTokens < 1 || maxTokens > 1024 || !active.getAsBoolean()) {
+            throw new IOException("Unsupported sampling request");
+        }
+        ObjectNode payload = buildRequestBody(messages, null);
+        payload.put("stream", false);
+        payload.put("max_tokens", maxTokens);
+        Request.Builder request = new Request.Builder().url(getApiUrl())
+                .header("Authorization", "Bearer " + getApiKey())
+                .post(RequestBody.create(payload.toString(), MediaType.parse("application/json")));
+        customizeRequest(request);
+        OkHttpClient samplingClient = httpClient().newBuilder().retryOnConnectionFailure(false)
+                .followRedirects(false).followSslRedirects(false).build();
+        Call call = samplingClient.newCall(request.build());
+        Future<ChatResponse> pending = SAMPLING_IO.submit(() -> {
+            if (!active.getAsBoolean()) throw new IOException("Sampling request cancelled");
+            return readSamplingResponse(call);
+        });
+        try {
+            while (active.getAsBoolean()) {
+                try {
+                    return pending.get(100, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException ignored) {
+                    // The tool scope and Team cancellation can change while I/O is blocked.
+                }
+            }
+            throw new IOException("Sampling request cancelled");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Sampling request cancelled");
+        } catch (ExecutionException e) {
+            throw new IOException("Sampling provider failed");
+        } finally {
+            call.cancel();
+            pending.cancel(true);
+        }
+    }
+
+    private ChatResponse readSamplingResponse(Call call) throws IOException {
+        try (Response reply = call.execute()) {
+            if (!reply.isSuccessful() || reply.body() == null) {
+                throw new IOException("Sampling provider unavailable");
+            }
+            byte[] bytes = reply.body().byteStream().readNBytes(65537);
+            if (bytes.length > 65536) throw new IOException("Sampling response too large");
+            JsonNode root = mapper.readTree(bytes);
+            if (root == null) throw new IOException("Empty sampling response");
+            JsonNode message = root.at("/choices/0/message");
+            JsonNode input = root.at("/usage/prompt_tokens");
+            JsonNode output = root.at("/usage/completion_tokens");
+            if (!input.isIntegralNumber() || !input.canConvertToInt() || input.intValue() <= 0
+                    || !output.isIntegralNumber() || !output.canConvertToInt() || output.intValue() <= 0
+                    || !"assistant".equals(message.path("role").asText()) || !message.path("content").isTextual()
+                    || message.hasNonNull("tool_calls") || root.hasNonNull("error")) {
+                throw new IOException("Invalid metered text response");
+            }
+            return new ChatResponse("assistant", message.path("content").textValue(), List.of(),
+                    input.intValue(), output.intValue());
+        }
+    }
 
     protected boolean shouldSendReasoningContentInRequestHistory() {
         return false;

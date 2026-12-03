@@ -14,6 +14,7 @@ import com.paicli.mcp.protocol.McpToolDescriptor;
 import com.paicli.mcp.resources.McpResourceContent;
 import com.paicli.mcp.resources.McpResourceDescriptor;
 import com.paicli.mcp.transport.McpTransport;
+import com.paicli.mcp.sampling.McpSampling;
 import com.paicli.tool.ToolOutput;
 
 import java.io.IOException;
@@ -30,18 +31,46 @@ public class McpClient implements AutoCloseable {
     private final String serverName;
     private final JsonRpcClient rpc;
     private final McpTransport transport;
+    private final McpSampling sampling;
+    private volatile boolean initialized;
+    private volatile boolean samplingAdvertised;
     private volatile JsonNode serverCapabilities = JsonNodeFactory.instance.objectNode();
 
     public McpClient(String serverName, McpTransport transport) {
+        this(serverName, transport, null);
+    }
+
+    public McpClient(String serverName, McpTransport transport, McpSampling sampling) {
         this.serverName = serverName;
         this.transport = transport;
-        this.rpc = new JsonRpcClient(transport);
+        this.sampling = "stdio".equals(transport.transportName()) ? sampling : null;
+        this.rpc = new JsonRpcClient(transport, (method, params, toolCallActive) -> {
+            if (!initialized || !samplingAdvertised || !"sampling/createMessage".equals(method)) {
+                throw new JsonRpcException(-32601, "Method not found");
+            }
+            return this.sampling.createMessage(serverName, params, toolCallActive);
+        });
     }
 
     public void initialize() throws IOException {
-        JsonNode result = rpc.request("initialize", McpInitializeRequest.toJson(), initializeTimeoutSeconds());
+        ObjectNode params = McpInitializeRequest.toJson();
+        samplingAdvertised = sampling != null && sampling.available(serverName);
+        if (samplingAdvertised) {
+            ((ObjectNode) params.get("capabilities")).putObject("sampling");
+        }
+        JsonNode result = rpc.request("initialize", params, initializeTimeoutSeconds());
         serverCapabilities = result == null ? JsonNodeFactory.instance.objectNode() : result.path("capabilities");
-        rpc.sendNotification("notifications/initialized", JsonNodeFactory.instance.objectNode());
+        if (samplingAdvertised && !McpInitializeRequest.PROTOCOL_VERSION.equals(result == null
+                ? "" : result.path("protocolVersion").asText())) {
+            throw new IOException("Unsupported MCP sampling protocol version");
+        }
+        initialized = true;
+        try {
+            rpc.sendNotification("notifications/initialized", JsonNodeFactory.instance.objectNode());
+        } catch (IOException e) {
+            initialized = false;
+            throw e;
+        }
     }
 
     static int initializeTimeoutSeconds() {
@@ -87,7 +116,8 @@ public class McpClient implements AutoCloseable {
                     name,
                     McpToolDescriptor.namespaced(serverName, name),
                     description,
-                    schema
+                    schema,
+                    tool.path("annotations")
             ));
         }
         return descriptors;

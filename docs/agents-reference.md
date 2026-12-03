@@ -73,6 +73,11 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 格式兼容 Claude Code：`command` + `args` = stdio，`url` + `headers` = Streamable HTTP。内置变量：`${PROJECT_DIR}`、`${HOME}`；其他 `${VAR}` 从系统环境变量、系统属性、项目 `.env`、用户 `~/.env` 读取。
 检测到 `STEP_API_KEY` 时自动内置 `step_search` 远程 MCP（显式同名配置优先），用于 Step 3.7 Flash 的 `web_search` / `web_fetch` 优先代理。
 
+- `autoRestart: true` 仅适用于 stdio，每个手动启动周期最多重连 3 次，延迟为 1、2、4 秒。断线结束待处理请求并清理该 server 的工具注册和资源缓存。新会话重新发现能力，旧请求不会重放。停用或关闭会取消待执行的重连。
+- Streamable HTTP 的 `oauth: { "clientId": "registered-client", "callbackPort": 8765 }` 使用预注册公共客户端。可选 `scope`。回调为 `http://127.0.0.1:8765/callback`，省略端口或设为 `0` 时动态分配。授权服务器元数据及授权、令牌端点必须同源，元数据返回 404 时使用同源的 `/authorize` 与 `/token`。OAuth 地址须使用 HTTPS 或数字回环 HTTP。配置 OAuth 时不可同时设置静态 `Authorization` 或 `Host`。令牌仅在内存中使用，过期、401 或停用后通过 `/mcp login <name>` 重新授权。
+- `sampling: true` 仅适用于 stdio 和 MCP 2025-03-26。当前只有有桌面图形环境的交互式 Team 使用 DeepSeek 时才会在握手宣告 sampling。进入和退出时，已就绪的 opt-in server 会切换会话重新握手。反向请求需要同一连接内恰有一个待处理的工具调用。两个独立窗口分别确认发送和返回，取消或断线结束等待。仅转交明确批准的文本和可选 system prompt，`includeContext` 必须省略或为 `none`，模型偏好不会替换本次 Team 模型。单次最多 1,024 输出 token。启用后的普通 Team 调用、历史摘要和 sampling 共用调用次数、实际 token 与时长预算。实际用量未知时停止后续调用。
+- 工具 `annotations` 中显式的 `openWorldHint=true`、`destructiveHint=true` 或 `readOnlyHint=false` 可以提升原本为只读的风险级别，原有 HITL 和角色过滤继续生效。
+
 ---
 
 ## Detailed Feature Behavior
@@ -158,7 +163,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 ### Chrome DevTools MCP
 
-- 默认 server：chrome-devtools，`npx -y chrome-devtools-mcp@latest --isolated=true`
+- 默认 server：chrome-devtools，`npx -y chrome-devtools-mcp@0.23.0 --isolated=true`
 - `/browser connect`：切到 --autoConnect 复用登录态 Chrome
 - `/browser connect <port>`：旧式 CDP 端口路径
 - `/browser disconnect`：切回 isolated

@@ -35,6 +35,8 @@ import com.paicli.policy.AuditLog;
 import com.paicli.rag.CodeRetriever;
 import com.paicli.rag.CodeRelation;
 import com.paicli.rag.SearchResultFormatter;
+import com.paicli.review.PrReviewRunner;
+import com.paicli.review.ReviewOptions;
 import com.paicli.runtime.CancellationContext;
 import com.paicli.runtime.CancellationToken;
 import com.paicli.runtime.api.RuntimeApiServer;
@@ -132,16 +134,18 @@ public class Main {
     private static final Pattern SENSITIVE_ASSIGNMENT = Pattern.compile(
             "(?i)((?:api[_-]?key|authorization|password|passwd|secret|token)\\s*[=:]\\s*)(\\S+)");
     private static final int CTRL_O = 15;
+    private static final String CHROME_DEVTOOLS_MCP_PACKAGE = "chrome-devtools-mcp@0.23.0";
+    private static final String LEGACY_CHROME_DEVTOOLS_MCP_PACKAGE = "chrome-devtools-mcp@latest";
     private static final String DEFAULT_CHROME_DEVTOOLS_MCP_JSON = """
             {
               "mcpServers": {
                 "chrome-devtools": {
                   "command": "npx",
-                  "args": ["-y", "chrome-devtools-mcp@latest", "--isolated=true"]
+                  "args": ["-y", "%s", "--isolated=true"]
                 }
               }
             }
-            """;
+            """.formatted(CHROME_DEVTOOLS_MCP_PACKAGE);
 
     enum EscapeSequenceType {
         STANDALONE_ESC,
@@ -291,6 +295,7 @@ public class Main {
                     startupNote = bootstrapResult.message();
                 }
                 mcpServerManager.loadConfiguredServers();
+                pinLegacyChromeDevtoolsDefault(mcpServerManager.server("chrome-devtools"));
                 mcpServerManager.startAll(ui, mcpStartupWait());
                 Runtime.getRuntime().addShutdownHook(new Thread(mcpServerManager::close, "paicli-mcp-shutdown"));
             } catch (Exception e) {
@@ -334,8 +339,7 @@ public class Main {
             } else {
                 printStartupScreen(ui, startupScreenInfo);
             }
-            boolean nextTaskUsePlanMode = false;
-            boolean nextTaskUseTeamMode = false;
+            TaskModeRouter.Selection modeSelection = new TaskModeRouter.Selection();
 
             // === TUI / CLI 分支判断 ===
             // 旧 PAICLI_TUI=true 路径仍走 Lanterna 全屏 TUI（Day 5 后由 LanternaRenderer 接管）。
@@ -370,7 +374,7 @@ public class Main {
                 PromptInput promptInput;
                 try {
                     promptInput = readPromptInput(terminal, lineReader, renderer,
-                            nextTaskUsePlanMode || nextTaskUseTeamMode, spaciousPrompt);
+                            modeSelection.hasPending(), spaciousPrompt);
                 } catch (UserInterruptException e) {
                     continue;  // Ctrl+C 跳过
                 } catch (EndOfFileException e) {
@@ -381,13 +385,9 @@ public class Main {
                 }
 
                 if (promptInput.canceled()) {
-                    if (nextTaskUsePlanMode) {
-                        nextTaskUsePlanMode = false;
-                        ui.println("↩️ 已取消待执行的 Plan-and-Execute，回到默认 ReAct。\n");
-                    }
-                    if (nextTaskUseTeamMode) {
-                        nextTaskUseTeamMode = false;
-                        ui.println("↩️ 已取消待执行的 Multi-Agent，回到默认 ReAct。\n");
+                    if (modeSelection.hasPending()) {
+                        modeSelection.clear();
+                        ui.println("↩️ 已取消待执行的模式，恢复默认路由。\n");
                     }
                     continue;
                 }
@@ -548,19 +548,46 @@ public class Main {
                     }
                     case SWITCH_PLAN -> {
                         if (command.payload() == null || command.payload().isEmpty()) {
-                            nextTaskUsePlanMode = true;
-                            ui.println("📋 下一条任务将使用 Plan-and-Execute 模式，输入任务前按 ESC 可取消，执行完成后自动回到默认 ReAct。\n");
+                            modeSelection.select(TaskModeRouter.Mode.PLAN);
+                            ui.println("📋 下一条任务将使用 Plan-and-Execute 模式，输入任务前按 ESC 可取消，执行完成后恢复默认路由。\n");
                             continue;
                         }
                         input = command.payload();
                     }
                     case SWITCH_TEAM -> {
                         if (command.payload() == null || command.payload().isEmpty()) {
-                            nextTaskUseTeamMode = true;
-                            ui.println("👥 下一条任务将使用 Multi-Agent 协作模式（规划者 + 执行者 + 检查者），输入任务前按 ESC 可取消，执行完成后自动回到默认 ReAct。\n");
+                            modeSelection.select(TaskModeRouter.Mode.TEAM);
+                            ui.println("👥 下一条任务将使用 Multi-Agent 协作模式（规划者 + 执行者 + 检查者），输入任务前按 ESC 可取消，执行完成后恢复默认路由。\n");
                             continue;
                         }
                         input = command.payload();
+                    }
+                    case REVIEW -> {
+                        Path projectRoot = Path.of(reactAgent.getToolRegistry().getProjectPath());
+                        ReviewOptions reviewOptions;
+                        try {
+                            reviewOptions = ReviewOptions.parse(command.payload(), projectRoot);
+                        } catch (IllegalArgumentException e) {
+                            ui.println("❌ 审查参数错误: " + e.getMessage() + "\n");
+                            continue;
+                        }
+                        LlmClient activeClient = llmClient;
+                        renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "review"));
+                        String response = runWithCancelSupport(terminal, ui, () -> {
+                            PrReviewRunner runner = new PrReviewRunner(
+                                    activeClient,
+                                    reactAgent.getToolRegistry(),
+                                    skillRegistry,
+                                    ui);
+                            runner.setSkillContextBuffer(skillContextBuffer);
+                            return runner.run(reviewOptions).formattedMarkdown();
+                        });
+                        renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
+                        if (response != null && !response.isBlank()) {
+                            ui.println(response);
+                            ui.println();
+                        }
+                        continue;
                     }
                     case SWITCH_MODEL -> {
                         String selection = command.payload();
@@ -648,6 +675,12 @@ public class Main {
                     }
                     case MCP_RESTART -> {
                         printMcpCommandResult(ui, mcpServerManager.restart(command.payload()));
+                        renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
+                        continue;
+                    }
+                    case MCP_LOGIN -> {
+                        printMcpCommandResult(ui, mcpServerManager.login(command.payload(),
+                                uri -> ui.println("请在浏览器中打开此地址完成授权：\n" + uri.toASCIIString())));
                         renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                         continue;
                     }
@@ -801,6 +834,9 @@ public class Main {
 
                 // 运行 Agent
                 String submittedInput = input;
+                TaskModeRouter.Decision routing = routeTask(submittedInput, command.type(),
+                        modeSelection,
+                        Boolean.parseBoolean(System.getProperty(TaskModeRouter.AUTO_PROPERTY, "false")));
                 input = mentionExpander.expand(input);
                 input = localPathMentionExpander.expand(input);
                 if (!(renderer instanceof InlineRenderer)) {
@@ -813,7 +849,7 @@ public class Main {
                 final String taskInput = input;
                 Callable<String> runTask;
                 String snapshotMode;
-                if (nextTaskUsePlanMode || command.type() == CliCommandParser.CommandType.SWITCH_PLAN) {
+                if (routing.mode() == TaskModeRouter.Mode.PLAN) {
                     snapshotMode = "plan";
                     LlmClient activeClient = llmClient;
                     runTask = () -> {
@@ -823,20 +859,25 @@ public class Main {
                         planAgent.setSkillContextBuffer(skillContextBuffer);
                         return planAgent.run(taskInput);
                     };
-                } else if (nextTaskUseTeamMode || command.type() == CliCommandParser.CommandType.SWITCH_TEAM) {
+                } else if (routing.mode() == TaskModeRouter.Mode.TEAM) {
                     snapshotMode = "team";
                     LlmClient activeClient = llmClient;
                     runTask = () -> {
                         AgentOrchestrator orchestrator = createTeamAgent(activeClient, reactAgent, ui);
                         orchestrator.setExternalContextSupplier(mcpServerManager::resourceIndexForPrompt);
                         orchestrator.setSkillSystem(skillRegistry, skillContextBuffer);
-                        return orchestrator.run(taskInput);
+                        return TeamSamplingRun.execute(mcpServerManager, activeClient,
+                                !java.awt.GraphicsEnvironment.isHeadless(), SamplingApprovalDialog::confirm,
+                                budget -> orchestrator.run(taskInput, budget));
                     };
                 } else {
                     snapshotMode = "react";
                     runTask = () -> reactAgent.run(taskInput);
                 }
                 SnapshotService snapshotService = reactAgent.getToolRegistry().getSnapshotService();
+                if (!"auto-disabled".equals(routing.reason())) {
+                    ui.println("路由: " + snapshotMode + " [" + routing.ruleVersion() + "/" + routing.reason() + "]");
+                }
                 renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, snapshotMode));
                 String response = runWithCancelSupport(terminal,
                         ui,
@@ -844,8 +885,6 @@ public class Main {
                 if (!"react".equals(snapshotMode)) {
                     renderer.updateStatus(statusInfo(reactAgent, mcpServerManager, skillRegistry, "idle"));
                 }
-                nextTaskUsePlanMode = false;
-                nextTaskUseTeamMode = false;
                 if (response != null && !response.isBlank()) {
                     ui.println(response);
                     ui.println();
@@ -1093,6 +1132,15 @@ public class Main {
                 reviewHandler,
                 System.out
         );
+    }
+
+    static TaskModeRouter.Decision routeTask(String input, CliCommandParser.CommandType command,
+                                            TaskModeRouter.Selection selection, boolean automatic) {
+        TaskModeRouter.Mode explicit = command == CliCommandParser.CommandType.SWITCH_PLAN
+                ? TaskModeRouter.Mode.PLAN : command == CliCommandParser.CommandType.SWITCH_TEAM
+                ? TaskModeRouter.Mode.TEAM : null;
+        // Consumption precedes mention expansion and execution, including failure/cancellation.
+        return selection.consume(input, explicit, automatic);
     }
 
     private static PlanExecuteAgent createPlanAgent(LlmClient llmClient, Agent reactAgent,
@@ -1556,6 +1604,10 @@ public class Main {
                 new SlashCommandHint("/plan ", "/plan <任务内容>", "直接用计划模式执行这条任务"),
                 new SlashCommandHint("/team", "/team", "下一条任务使用 Multi-Agent 协作模式"),
                 new SlashCommandHint("/team ", "/team <任务内容>", "直接用多 Agent 协作执行这条任务"),
+                new SlashCommandHint("/review", "/review", "只读审查当前本地工作区变更"),
+                new SlashCommandHint("/review --staged", "/review --staged", "只读审查 Git 暂存区变更"),
+                new SlashCommandHint("/review --base ", "/review --base <ref>", "按分支对比审查 <ref>...HEAD 变更"),
+                new SlashCommandHint("/review --patch ", "/review --patch <path>", "审查项目内指定 .diff/.patch 补丁文件"),
                 new SlashCommandHint("/hitl", "/hitl", "查看 HITL 状态"),
                 new SlashCommandHint("/hitl on", "/hitl on", "启用危险操作人工审批"),
                 new SlashCommandHint("/hitl off", "/hitl off", "关闭 HITL 审批"),
@@ -1575,6 +1627,7 @@ public class Main {
                 new SlashCommandHint("/task log ", "/task log <task_id>", "查看后台任务结果"),
                 new SlashCommandHint("/mcp", "/mcp", "查看 MCP server 状态"),
                 new SlashCommandHint("/mcp restart ", "/mcp restart <name>", "重启 MCP server"),
+                new SlashCommandHint("/mcp login ", "/mcp login <name>", "授权 HTTP MCP server"),
                 new SlashCommandHint("/mcp logs ", "/mcp logs <name>", "查看 MCP server 日志"),
                 new SlashCommandHint("/mcp disable ", "/mcp disable <name>", "禁用 MCP server"),
                 new SlashCommandHint("/mcp enable ", "/mcp enable <name>", "启用 MCP server"),
@@ -2249,7 +2302,7 @@ public class Main {
             return "❌ 未配置 chrome-devtools MCP server，请先检查 ~/.paicli/mcp.json";
         }
         List<String> oldArgs = List.copyOf(server.config().getArgs());
-        List<String> autoConnectArgs = List.of("-y", "chrome-devtools-mcp@latest", "--autoConnect");
+        List<String> autoConnectArgs = chromeDevtoolsModeArgs(browserSession.configuredLaunchArgs(oldArgs), "--autoConnect");
         String result = mcpServerManager.restartWithArgs("chrome-devtools", autoConnectArgs);
         McpServer restarted = mcpServerManager.server("chrome-devtools");
         if (restarted != null && restarted.status() == McpServerStatus.READY) {
@@ -2281,7 +2334,8 @@ public class Main {
             return "❌ 未配置 chrome-devtools MCP server，请先检查 ~/.paicli/mcp.json";
         }
         List<String> oldArgs = List.copyOf(server.config().getArgs());
-        List<String> sharedArgs = List.of("-y", "chrome-devtools-mcp@latest", "--browser-url=" + probe.browserUrl());
+        List<String> sharedArgs = chromeDevtoolsModeArgs(
+                browserSession.configuredLaunchArgs(oldArgs), "--browser-url=" + probe.browserUrl());
         String result = mcpServerManager.restartWithArgs("chrome-devtools", sharedArgs);
         McpServer restarted = mcpServerManager.server("chrome-devtools");
         if (restarted != null && restarted.status() == McpServerStatus.READY) {
@@ -2303,10 +2357,56 @@ public class Main {
         }
         String result = mcpServerManager.restartWithArgs(
                 "chrome-devtools",
-                List.of("-y", "chrome-devtools-mcp@latest", "--isolated=true"));
+                chromeDevtoolsModeArgs(browserSession.configuredLaunchArgs(server.config().getArgs()), "--isolated=true"));
         browserSession.switchToIsolated();
         hitlHandler.clearApprovedAllForServer("chrome-devtools");
         return "🔄 已切回 isolated 浏览器模式\n" + result;
+    }
+
+    static void pinLegacyChromeDevtoolsDefault(McpServer server) {
+        if (server == null || !"npx".equals(server.config().getCommand())) {
+            return;
+        }
+        // 旧版生成的三参数默认配置，仅调整本次进程中的参数。
+        if (server.config().getArgs().equals(List.of("-y", LEGACY_CHROME_DEVTOOLS_MCP_PACKAGE, "--isolated=true"))) {
+            server.config().setArgs(List.of("-y", CHROME_DEVTOOLS_MCP_PACKAGE, "--isolated=true"));
+        }
+    }
+
+    private static List<String> chromeDevtoolsModeArgs(List<String> configuredArgs, String modeArg) {
+        boolean autoConnect = modeArg.equals("--autoConnect");
+        boolean explicitPort = modeArg.startsWith("--browser-url=");
+        List<String> args = new ArrayList<>();
+        for (int i = 0; i < configuredArgs.size(); i++) {
+            String arg = configuredArgs.get(i);
+            int equals = arg.indexOf('=');
+            String option = equals < 0 ? arg : arg.substring(0, equals);
+            boolean valueFlag = switch (option) {
+                case "--browserUrl", "--browser-url", "-u", "--wsEndpoint", "--ws-endpoint", "-w",
+                        "--wsHeaders", "--ws-headers" -> true;
+                case "--executablePath", "--executable-path", "-e" -> autoConnect || explicitPort;
+                case "--userDataDir", "--user-data-dir" -> !autoConnect;
+                case "--channel" -> explicitPort;
+                default -> false;
+            };
+            boolean modeFlag = switch (option) {
+                case "--autoConnect", "--auto-connect", "--isolated",
+                        "--no-autoConnect", "--no-auto-connect", "--no-isolated" -> true;
+                default -> false;
+            };
+            if (!valueFlag && !modeFlag) {
+                args.add(arg);
+                continue;
+            }
+            if (equals < 0 && !option.startsWith("--no-") && i + 1 < configuredArgs.size()) {
+                String next = configuredArgs.get(i + 1);
+                if (valueFlag ? !next.startsWith("-") : "true".equals(next) || "false".equals(next)) {
+                    i++;
+                }
+            }
+        }
+        args.add(modeArg);
+        return args;
     }
 
     private static String browserTabs(BrowserSession browserSession, HitlToolRegistry registry) {

@@ -17,7 +17,7 @@ public class GLMClient extends AbstractOpenAiCompatibleClient {
         this(apiKey, model, null);
     }
 
-    GLMClient(String apiKey, String model, String apiUrl) {
+    public GLMClient(String apiKey, String model, String apiUrl) {
         this.apiKey = apiKey;
         this.model = model != null && !model.isBlank() ? model : DEFAULT_MODEL;
         this.apiUrl = apiUrl != null && !apiUrl.isBlank() ? apiUrl : selectApiUrl(this.model);

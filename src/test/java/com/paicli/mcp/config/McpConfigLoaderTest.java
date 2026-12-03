@@ -12,6 +12,32 @@ import static org.junit.jupiter.api.Assertions.*;
 class McpConfigLoaderTest {
 
     @Test
+    void isolatesTransportSpecificOptionsAndKeepsDefaults(@TempDir Path tempDir) throws Exception {
+        Path config = tempDir.resolve("servers.json");
+        Files.writeString(config, """
+                {"mcpServers":{
+                  "default":{"command":"local"},
+                  "opted":{"command":"local","autoRestart":true,"sampling":true},
+                  "wrongAuth":{"command":"local","oauth":{"clientId":"local"}},
+                  "wrongRecovery":{"url":"https://example.invalid","autoRestart":true},
+                  "wrongSampling":{"url":"https://example.invalid","sampling":true},
+                  "conflict":{"url":"https://example.invalid","headers":{"aUtHoRiZaTiOn":"x"},"oauth":{"clientId":"local"}}
+                }}
+                """);
+        var loader = new McpConfigLoader(config, tempDir.resolve("absent"), tempDir);
+        var configs = loader.load();
+        assertFalse(configs.get("default").isAutoRestart());
+        assertFalse(configs.get("default").isSampling());
+        assertNull(configs.get("default").getOauth());
+        loader.prepare(configs.get("opted"));
+        assertTrue(configs.get("opted").isSampling());
+        assertTrue(configs.get("opted").isAutoRestart());
+        for (String name : java.util.List.of("wrongAuth", "wrongRecovery", "wrongSampling", "conflict")) {
+            assertThrows(IllegalArgumentException.class, () -> loader.prepare(configs.get(name)), name);
+        }
+    }
+
+    @Test
     void projectConfigOverridesUserConfig(@TempDir Path tempDir) throws Exception {
         Path user = tempDir.resolve("user-mcp.json");
         Path project = tempDir.resolve("project-mcp.json");

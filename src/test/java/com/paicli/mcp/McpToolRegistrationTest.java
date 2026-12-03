@@ -23,6 +23,32 @@ class McpToolRegistrationTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
+    void untrustedHintsOnlyRestrictRolesAndDirectExecution(@TempDir Path tempDir) throws Exception {
+        withAuditDir(tempDir, () -> {
+            ToolRegistry registry = new ToolRegistry();
+            var planner = com.paicli.tool.ToolAccessContext.role("PLANNER");
+            var reviewer = com.paicli.tool.ToolAccessContext.role("PR_REVIEWER");
+            for (String hint : List.of("destructiveHint", "openWorldHint", "readOnlyHint")) {
+                var tool = sampleDescriptor("demo", "read_data");
+                var hints = MAPPER.createObjectNode().put(hint, !hint.equals("readOnlyHint"));
+                registry.registerMcpTool(new McpToolDescriptor(tool.serverName(), tool.name(), tool.namespacedName(),
+                        tool.description(), tool.inputSchema(), hints), args -> fail("restricted invoker ran"));
+                assertFalse(registry.getToolDefinitions(planner).stream().anyMatch(t -> t.name().equals(tool.namespacedName())));
+                assertTrue(registry.executeToolOutput(tool.namespacedName(), "{}", planner).text().contains("角色权限拒绝"));
+            }
+            var hints = MAPPER.createObjectNode().put("readOnlyHint", true).put("destructiveHint", false);
+            for (String name : List.of("write_data", "run", "read_data")) {
+                var tool = sampleDescriptor("demo", name);
+                registry.registerMcpTool(new McpToolDescriptor("demo", name, tool.namespacedName(), "",
+                        tool.inputSchema(), hints), args -> "allowed");
+                assertEquals(name.equals("read_data"), registry.getToolDefinitions(planner).stream()
+                        .anyMatch(t -> t.name().equals(tool.namespacedName())));
+                assertTrue(registry.executeToolOutput(tool.namespacedName(), "{}", reviewer).text().contains("角色权限拒绝"));
+            }
+        });
+    }
+
+    @Test
     void registersAndRoutesMcpToolToInvoker(@TempDir Path tempDir) throws Exception {
         withAuditDir(tempDir, () -> {
             ToolRegistry registry = new ToolRegistry();

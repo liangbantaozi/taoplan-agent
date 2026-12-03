@@ -135,6 +135,16 @@ public class McpConfigLoader {
         if (config.isStdio() == config.isHttp()) {
             throw new IllegalArgumentException("MCP server 必须且只能配置 command 或 url");
         }
+        if (config.isHttp() && (config.isAutoRestart() || config.isSampling())) {
+            throw new IllegalArgumentException("autoRestart 和 sampling 仅支持 stdio MCP server");
+        }
+        if (config.getOauth() != null && !config.isHttp()) {
+            throw new IllegalArgumentException("OAuth 仅支持 HTTP MCP server");
+        }
+        if (config.getOauth() != null && config.getHeaders().keySet().stream()
+                .anyMatch(key -> "Authorization".equalsIgnoreCase(key) || "Host".equalsIgnoreCase(key))) {
+            throw new IllegalArgumentException("OAuth server 不允许配置 Authorization 或 Host 请求头");
+        }
     }
 
     private String readConfiguredValue(String key) {

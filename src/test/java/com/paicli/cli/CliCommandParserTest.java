@@ -400,6 +400,9 @@ class CliCommandParserTest {
 
     @Test
     void parsesMcpCommands() {
+        var login = CliCommandParser.parse("/mcp login calendar");
+        assertEquals(CliCommandParser.CommandType.MCP_LOGIN, login.type());
+        assertEquals("calendar", login.payload());
         assertEquals(CliCommandParser.CommandType.MCP_LIST, CliCommandParser.parse("/mcp").type());
         assertEquals(CliCommandParser.CommandType.MCP_RESTART, CliCommandParser.parse("/mcp restart filesystem").type());
         assertEquals("filesystem", CliCommandParser.parse("/mcp restart filesystem").payload());
@@ -466,5 +469,20 @@ class CliCommandParserTest {
         CliCommandParser.ParsedCommand off = CliCommandParser.parse("/skill off verbose-debug");
         assertEquals(CliCommandParser.CommandType.SKILL_OFF, off.type());
         assertEquals("verbose-debug", off.payload());
+    }
+
+    @Test
+    void parsesReviewSlashCommands() {
+        CliCommandParser.ParsedCommand bare = CliCommandParser.parse("/review");
+        assertEquals(CliCommandParser.CommandType.REVIEW, bare.type());
+        assertNull(bare.payload());
+
+        CliCommandParser.ParsedCommand staged = CliCommandParser.parse("/review --staged 检查空指针");
+        assertEquals(CliCommandParser.CommandType.REVIEW, staged.type());
+        assertEquals("--staged 检查空指针", staged.payload());
+
+        CliCommandParser.ParsedCommand base = CliCommandParser.parse("/review --base main");
+        assertEquals(CliCommandParser.CommandType.REVIEW, base.type());
+        assertEquals("--base main", base.payload());
     }
 }

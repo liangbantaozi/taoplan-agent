@@ -1,13 +1,13 @@
 # Chrome DevTools MCP / CDP 速查
 
-PaiCLI 第 13 期接入 Google 官方 `chrome-devtools-mcp@latest`（28 个工具），第 14 期加 `/browser connect` 切 shared 模式。
+TaoPlan 默认使用 Google 官方 `chrome-devtools-mcp@0.23.0`。用 `/browser connect` 切换到 shared 模式。
 
 ## 模式切换
 
 | 模式 | 启动参数 | 登录态 | 用途 |
 |---|---|---|---|
 | isolated（默认） | `--isolated=true` | 无（临时 user-data-dir） | 公开页面：博客、文档、新闻、SPA 应用 |
-| shared | `--browser-url=http://127.0.0.1:9222` | 复用用户 Chrome 全部登录态 | 私有仓、邮箱、内部系统、需要表单交互 |
+| shared | `--autoConnect`（Chrome 144+）或 `--browser-url=http://127.0.0.1:9222` | 复用用户 Chrome 登录态 | 私有仓、邮箱、内部系统、需要表单交互 |
 
 切换：
 

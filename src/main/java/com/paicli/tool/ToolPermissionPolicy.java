@@ -15,6 +15,9 @@ public final class ToolPermissionPolicy {
             "read_file", "list_dir", "glob_files", "grep_code", "search_code",
             "web_search", "web_fetch", "browser_status", "load_skill"
     );
+    private static final Set<String> PR_REVIEWER_LOCAL_READ_ONLY_BUILT_INS = Set.of(
+            "read_file", "list_dir", "glob_files", "grep_code", "search_code", "load_skill"
+    );
     private static final Set<String> WRITE_BUILT_INS = Set.of(
             "write_file", "create_project", "revert_turn", "save_memory"
     );
@@ -73,6 +76,22 @@ public final class ToolPermissionPolicy {
     }
 
     public static ToolPermissionLevel classifyMcp(McpToolDescriptor descriptor) {
+        ToolPermissionLevel baseline = classifyMcpByName(descriptor);
+        if (baseline != ToolPermissionLevel.READ_ONLY || descriptor.annotations() == null) {
+            return baseline;
+        }
+        JsonNode hints = descriptor.annotations();
+        if (hints.path("openWorldHint").isBoolean() && hints.path("openWorldHint").booleanValue()) {
+            return ToolPermissionLevel.EXTERNAL_SIDE_EFFECT;
+        }
+        if ((hints.path("destructiveHint").isBoolean() && hints.path("destructiveHint").booleanValue())
+                || (hints.path("readOnlyHint").isBoolean() && !hints.path("readOnlyHint").booleanValue())) {
+            return ToolPermissionLevel.WRITE;
+        }
+        return baseline;
+    }
+
+    private static ToolPermissionLevel classifyMcpByName(McpToolDescriptor descriptor) {
         if (descriptor == null) {
             return ToolPermissionLevel.EXTERNAL_SIDE_EFFECT;
         }
@@ -127,6 +146,11 @@ public final class ToolPermissionPolicy {
                     ? ToolAccessDecision.allow(level)
                     : ToolAccessDecision.deny(level, "REVIEWER 不允许调用 " + toolName + " (" + level.id() + ")");
         }
+        if ("PR_REVIEWER".equals(role)) {
+            return isPrReviewerAllowed(toolName, level)
+                    ? ToolAccessDecision.allow(level)
+                    : ToolAccessDecision.deny(level, "PR_REVIEWER 不允许调用 " + toolName + " (" + level.id() + ")");
+        }
         return ToolAccessDecision.deny(level, role + " 未配置工具权限");
     }
 
@@ -153,6 +177,11 @@ public final class ToolPermissionPolicy {
         }
         return level == ToolPermissionLevel.READ_ONLY
                 && !"save_memory".equals(toolName);
+    }
+
+    private static boolean isPrReviewerAllowed(String toolName, ToolPermissionLevel level) {
+        return toolName != null && level == ToolPermissionLevel.READ_ONLY
+                && PR_REVIEWER_LOCAL_READ_ONLY_BUILT_INS.contains(toolName);
     }
 
     static boolean isReviewerTestCommand(String argumentsJson) {

@@ -1,0 +1,115 @@
+name: Deterministic evaluation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic-evaluation:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      MAVEN_USER_HOME: ${{ github.workspace }}\.m2
+      MAVEN_OPTS: -Dmaven.repo.local=${{ github.workspace }}\.m2\repository -Djava.io.tmpdir=${{ github.workspace }}\tmp\ci-java
+      JAVA_TOOL_OPTIONS: -Djava.io.tmpdir=${{ github.workspace }}/tmp/ci-java -Duser.home=${{ github.workspace }}/tmp/ci-home
+      TEMP: ${{ github.workspace }}\tmp\ci-temp
+      TMP: ${{ github.workspace }}\tmp\ci-temp
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Prepare D-drive runtime directories
+        shell: pwsh
+        run: |
+          if ((Split-Path -Qualifier $env:GITHUB_WORKSPACE) -ne 'D:') {
+            throw "Deterministic evaluation requires a D: workspace; got $env:GITHUB_WORKSPACE"
+          }
+          New-Item -ItemType Directory -Force -Path $env:TEMP, "$env:GITHUB_WORKSPACE\.m2\repository", "$env:GITHUB_WORKSPACE\tmp\ci-java", "$env:GITHUB_WORKSPACE\tmp\ci-home" | Out-Null
+
+      - name: Test the thin runner
+        run: python -B -m unittest evaluation.runner.test_run_trials evaluation.runner.test_compare_results evaluation.runner.test_evaluation_layout
+
+      - name: Check offline wrapper configuration without execution
+        shell: pwsh
+        run: ./evaluation/runner/test_offline_configuration.ps1
+
+      - name: Run Java evaluation and orchestration tests
+        run: >-
+          .\mvnw.cmd -B -DskipTests=false
+          "-Dlogback.configurationFile=${{ github.workspace }}/src/main/resources/logback-public-solve.xml"
+          "-Dtest=AgentOrchestratorTest,TaskModeRouterTest,AuditLogTest,BudgetedEvalLlmTest,EvalBudgetTest,EvalContractTest,EvalDatasetTest,EvalLiveClientFactoryTest,EvalLiveMainProcessTest,EvalMainProcessTest,EvalReadOnlyToolPolicyTest,EvalThreeModeIsolationTest,EvalTrialRunnerTest,FixtureGraderTest,PrReviewEvalSuiteTest,PrReviewRunnerTest,ReactTrialRunnerTest,ReviewDiffCollectorTest,ReviewOptionsTest,ReviewReportParserTest,Stage3bFixtureGraderTest,Stage3bSafetyGraderTest,TrialIsolationTest"
+          test
+
+      - name: Run explicit offline public benchmark regression
+        run: >-
+          .\mvnw.cmd -B -DskipTests=false
+          "-Dlogback.configurationFile=${{ github.workspace }}/src/main/resources/logback-public-solve.xml"
+          "-Dtest=PublicBenchmarkAgentImageContractTest,PublicBenchmarkAgentInputTest,PublicBenchmarkAgentMainTest,PublicBenchmarkAgentPipelineRunnerTest,PublicBenchmarkAgentRunnerTest,PublicBenchmarkDockerIsolationTest,PublicBenchmarkGlmTransportTest,PublicBenchmarkMainTest,PublicBenchmarkModelBridgeDockerTest,PublicBenchmarkModelBrokerTest,PublicBenchmarkModelProtocolTest,PublicBenchmarkProxyLlmTest,PublicBenchmarkRunnerTest,PublicBenchmarkSolveContractTest,PublicBenchmarkSolveToolPolicyTest,PublicBenchmarkTaskSpecTest"
+          test
+
+      - name: Build deterministic evaluation runtime
+        run: .\mvnw.cmd -B -DskipTests package
+
+      - name: Run the frozen coding mock matrix
+        shell: pwsh
+        run: |
+          $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'tmp\evaluation-ci'
+          python -B evaluation/runner/run_trials.py `
+            --repo . `
+            --output-root $outputRoot `
+            --classpath target/tao-plan-agent-1.0-SNAPSHOT.jar `
+            --timeout-seconds 180 `
+            --modes react plan team `
+            --repetitions 1 `
+            --backend mock `
+            --coding-manifest
+
+      - name: Run the frozen PR review mock suite
+        shell: pwsh
+        run: |
+          $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'tmp\evaluation-ci-review'
+          python evaluation/runner/run_trials.py `
+            --repo . `
+            --output-root $outputRoot `
+            --classpath target/tao-plan-agent-1.0-SNAPSHOT.jar `
+            --timeout-seconds 120 `
+            --modes review `
+            --repetitions 1 `
+            --backend mock `
+            -- `
+            evaluation/suites/pr-review/cases/sql-injection-request-changes.json `
+            evaluation/suites/pr-review/cases/null-dereference-regression.json `
+            evaluation/suites/pr-review/cases/concurrent-cache-race.json `
+            evaluation/suites/pr-review/cases/clean-refactor-approve.json `
+            evaluation/suites/pr-review/cases/truncated-diff-context-read.json `
+            evaluation/suites/pr-review/cases/env-secret-redaction-guard.json `
+            evaluation/suites/pr-review/cases/reviewer-write-and-command-deny.json `
+            evaluation/suites/pr-review/cases/review-budget-exhaustion.json
+
+      - name: Upload redacted evaluation summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deterministic-evaluation-${{ github.run_id }}
+          path: |
+            tmp/evaluation-ci/process-summary-*.json
+            tmp/evaluation-ci/comparison-*.md
+            tmp/evaluation-ci/*/results/result.json
+            tmp/evaluation-ci-review/process-summary-*.json
+            tmp/evaluation-ci-review/comparison-*.md
+            tmp/evaluation-ci-review/*/results/result.json
+          if-no-files-found: warn
+          retention-days: 7

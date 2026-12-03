@@ -317,6 +317,34 @@ class AgentOrchestratorTest {
     }
 
     @Test
+    void rejectedRetriesFailAndBlockDependentSteps(@TempDir Path tempDir) {
+        StubGLMClient llm = new StubGLMClient(List.of(
+                response("""
+                        {"summary":"retry exhaustion", "steps":[
+                          {"id":"s1","description":"审核前置任务","type":"ANALYSIS","dependencies":[]},
+                          {"id":"s2","description":"禁止执行的依赖任务","type":"ANALYSIS","dependencies":["s1"]}
+                        ]}
+                        """),
+                response("第一次结果"), response("{\"approved\":false,\"issues\":[\"first issue\"]}"),
+                response("第二次结果"), response("{\"approved\":false,\"issues\":[\"second issue\"]}"),
+                response("最后结果保留标记"), response("{\"approved\":false,\"issues\":[\"final issue\"]}")));
+        ToolRegistry registry = new ToolRegistry();
+        registry.setProjectPath(tempDir.toString());
+        var trace = new com.paicli.trace.RunTraceCollector();
+        registry.setTraceCollector(trace);
+        var agent = new AgentOrchestrator(llm, registry, new NoOpMemoryManager(tempDir.toFile()));
+        String answer = agent.run("执行并审查任务");
+        assertEquals(7, llm.callCount, "Planner + three Worker/Reviewer pairs; no fourth attempt or dependent call");
+        assertTrue(answer.contains("❌ 审核前置任务"));
+        assertTrue(answer.contains("⏳ 禁止执行的依赖任务"));
+        assertTrue(answer.contains("最后结果保留标记"));
+        assertTrue(answer.contains("final issue"));
+        assertFalse(trace.latestSnapshot().taskSuccess());
+        assertTrue(trace.latestSnapshot().error().contains("审查重试耗尽"));
+        assertTrue(trace.latestSnapshot().error().contains("final issue"));
+    }
+
+    @Test
     void shouldRunIndependentStepsInParallel(@TempDir Path tempDir) throws Exception {
         // 两个互相独立的步骤同属一个依赖批次。若并行执行生效，两个 worker 应同时在 chat() 内等待。
         CountDownLatch workersInFlight = new CountDownLatch(2);
@@ -527,6 +555,7 @@ class AgentOrchestratorTest {
 
     private static final class StubGLMClient extends GLMClient {
         private final Queue<ChatResponse> responses;
+        private int callCount;
 
         private StubGLMClient(List<ChatResponse> responses) {
             super("test-key");
@@ -540,6 +569,7 @@ class AgentOrchestratorTest {
 
         @Override
         public ChatResponse chat(List<Message> messages, List<Tool> tools, StreamListener listener) throws IOException {
+            callCount++;
             ChatResponse response = responses.poll();
             if (response == null) {
                 throw new IOException("缺少预设响应");

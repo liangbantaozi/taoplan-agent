@@ -1,0 +1,22 @@
+[
+  [
+    {
+      "name": "read_file",
+      "arguments": {
+        "path": "lines.txt",
+        "offset": 403,
+        "limit": 1
+      }
+    }
+  ],
+  [
+    {
+      "name": "read_file",
+      "arguments": {
+        "path": "lines.txt",
+        "offset": 402,
+        "limit": 1
+      }
+    }
+  ]
+]

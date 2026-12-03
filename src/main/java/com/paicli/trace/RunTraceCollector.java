@@ -29,6 +29,12 @@ public class RunTraceCollector {
         current.inputTokens += Math.max(0, inputTokens);
         current.outputTokens += Math.max(0, outputTokens);
         current.cachedTokens += Math.max(0, cachedTokens);
+        current.llmEvents.add(new LlmTraceEvent(
+                normalize(source),
+                "llm-" + current.llmCallCount,
+                Math.max(0, inputTokens),
+                Math.max(0, outputTokens),
+                Math.max(0, cachedTokens)));
     }
 
     public synchronized void recordPlan(ExecutionPlan plan, ExecutionPlan.ValidationResult validation) {
@@ -129,6 +135,7 @@ public class RunTraceCollector {
         private int dependencyCount;
         private int parallelBatchCount;
         private final List<ToolTraceEvent> toolEvents = new ArrayList<>();
+        private final List<LlmTraceEvent> llmEvents = new ArrayList<>();
         private final List<PolicyTraceEvent> policyEvents = new ArrayList<>();
         private final List<String> errors = new ArrayList<>();
 
@@ -163,6 +170,7 @@ public class RunTraceCollector {
                     taskCount,
                     dependencyCount,
                     parallelBatchCount,
+                    llmEvents,
                     toolEvents,
                     policyEvents,
                     snapshotErrors);

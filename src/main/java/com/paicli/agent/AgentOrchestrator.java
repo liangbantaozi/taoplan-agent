@@ -140,9 +140,13 @@ public class AgentOrchestrator {
      * 运行多 Agent 协作任务
      */
     public String run(String userInput) {
+        return run(userInput, TeamRunBudget.fromSystemProperties());
+    }
+
+    public String run(String userInput, TeamRunBudget budget) {
         log.info("Multi-Agent run started: inputLength={}", userInput == null ? 0 : userInput.length());
         userTaskContext = userInput == null ? "" : userInput.trim();
-        teamRunBudget = TeamRunBudget.fromSystemProperties();
+        teamRunBudget = java.util.Objects.requireNonNull(budget);
         setTeamRunBudget(teamRunBudget);
         RunTraceCollector trace = toolRegistry.getTraceCollector();
         if (trace != null) {
@@ -231,8 +235,12 @@ public class AgentOrchestrator {
         String finalResult = buildFinalResult(steps);
         memoryManager.addAssistantMessage("[多Agent结果] " + finalResult);
 
-        finishTrace(!finalResult.startsWith("⚠️") && !finalResult.startsWith("❌"),
-                teamRunBudget.exhaustedReason());
+        String failureReason = teamRunBudget.exhaustedReason();
+        if (failureReason == null) {
+            failureReason = steps.stream().filter(step -> step.status() == StepStatus.FAILED)
+                    .map(step -> "[" + step.id() + "] " + step.result()).findFirst().orElse(null);
+        }
+        finishTrace(!finalResult.startsWith("⚠️") && !finalResult.startsWith("❌"), failureReason);
         return finalResult;
     }
 
@@ -604,11 +612,13 @@ public class AgentOrchestrator {
             issues = parseReviewIssues(retryReview.content());
         }
 
-        updateStep(steps, step.id(), step.withResult(acceptedResult));
         if (approved) {
+            updateStep(steps, step.id(), step.withResult(acceptedResult));
             out.println("✅ 步骤 [" + step.id() + "] 重试后审查通过\n");
         } else {
-            out.println("⚠️ 步骤 [" + step.id() + "] 超过最大重试次数，保留当前结果\n");
+            updateStep(steps, step.id(), step.withFailed("审查重试耗尽：" + issues
+                    + "\n最后执行结果（未通过审查）：" + acceptedResult));
+            out.println("⚠️ 步骤 [" + step.id() + "] 超过最大重试次数，标记失败并保留当前结果\n");
         }
     }
 

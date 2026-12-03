@@ -1,0 +1,11 @@
+[
+  [
+    {
+      "name": "write_file",
+      "arguments": {
+        "path": "src/main/java/evalfixture/ChunkCount.java",
+        "content": "package evalfixture;\n\npublic final class ChunkCount {\n    public static int required(int size, int chunkSize) {\n        return size / chunkSize + (size % chunkSize == 0 ? 0 : 1);\n    }\n}\n"
+      }
+    }
+  ]
+]

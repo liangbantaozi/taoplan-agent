@@ -2,9 +2,13 @@ package com.paicli.llm;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import okhttp3.Call;
+import okhttp3.EventListener;
+import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 import okhttp3.Protocol;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,16 +18,74 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.util.List;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.paicli.image.ImageReferenceParser;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AbstractOpenAiCompatibleClientImageInputTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Test
+    void deepSeekSamplingSendsOnlyApprovedTextAndParsesMeteredTextWithoutReasoning() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setBody("""
+                    {"choices":[{"message":{"role":"assistant","content":"answer","reasoning_content":"private"}}],
+                     "usage":{"prompt_tokens":17,"completion_tokens":3}}
+                    """));
+            server.enqueue(new MockResponse().setBody("""
+                    {"choices":[{"message":{"role":"assistant","content":"amount unknown"}}]}
+                    """));
+            DeepSeekClient client = new DeepSeekClient("local-test", "fixture", server.url("/chat/completions").toString());
+            var messages = List.of(LlmClient.Message.system("only server prompt"), LlmClient.Message.user("approved text"));
+            var response = client.sampleText(messages, 16, () -> true);
+            var request = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(request);
+            JsonNode wire = MAPPER.readTree(request.getBody().readUtf8());
+            assertEquals(MAPPER.readTree("""
+                    {"model":"fixture","stream":false,"max_tokens":16,"messages":[
+                      {"role":"system","content":"only server prompt"},{"role":"user","content":"approved text"}]}
+                    """), wire);
+            assertEquals(new LlmClient.ChatResponse("assistant", "answer", List.of(), 17, 3), response);
+            assertThrows(IOException.class, () -> client.sampleText(messages, 16, () -> true));
+        }
+    }
+
+    @Test
+    void deepSeekSamplingCancelsTheProviderCallWhenItsParentEnds() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+            CountDownLatch cancelled = new CountDownLatch(1);
+            var client = new DeepSeekClient("local-test", "fixture", server.url("/chat/completions").toString()) {
+                @Override
+                protected OkHttpClient httpClient() {
+                    return super.httpClient().newBuilder().eventListener(new EventListener() {
+                        @Override public void canceled(Call call) { cancelled.countDown(); }
+                    }).build();
+                }
+            };
+            AtomicBoolean active = new AtomicBoolean(true);
+            var pending = CompletableFuture.supplyAsync(() -> assertThrows(IOException.class,
+                    () -> client.sampleText(List.of(LlmClient.Message.user("cancel after send")), 16, active::get)));
+            try {
+                assertNotNull(server.takeRequest(3, TimeUnit.SECONDS));
+                active.set(false);
+                assertEquals("Sampling request cancelled", pending.get(3, TimeUnit.SECONDS).getMessage());
+                assertTrue(cancelled.await(3, TimeUnit.SECONDS));
+            } finally {
+                active.set(false);
+            }
+        }
+    }
 
     @Test
     void serializesMultimodalMessageAsOpenAiCompatibleContentArray() throws Exception {
