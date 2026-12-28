@@ -8,7 +8,7 @@ import java.util.stream.Collectors;
  *
  * 职责：
  * 1. 维护对话历史（用户消息、助手回复、工具调用与结果）
- * 2. 当 token 超出预算时，自动压缩旧消息（滑动窗口 + 摘要）
+ * 2. 当 token 超出预算时，用滑动窗口淘汰旧消息
  * 3. 提供关键词检索能力
  */
 public class ConversationMemory implements Memory {
@@ -16,11 +16,17 @@ public class ConversationMemory implements Memory {
     private int maxTokens;
     private int currentTokens;
     private final List<MemoryEntry> compressedSummaries;
+    private final boolean retainEvictedEntries;
 
     /**
-     * @param maxTokens 最大 token 预算，超出时触发压缩
+     * @param maxTokens 最大 token 预算，超出时淘汰最旧条目，至少保留最新一条
      */
     public ConversationMemory(int maxTokens) {
+        this(maxTokens, true);
+    }
+
+    ConversationMemory(int maxTokens, boolean retainEvictedEntries) {
+        this.retainEvictedEntries = retainEvictedEntries;
         this.entries = new LinkedHashMap<>();
         this.maxTokens = maxTokens;
         this.currentTokens = 0;
@@ -99,7 +105,7 @@ public class ConversationMemory implements Memory {
     }
 
     /**
-     * 淘汰最旧的一条记忆，并加入压缩摘要
+     * 淘汰最旧的一条记忆，按需保留原文
      */
     private void evictOldest() {
         Iterator<Map.Entry<String, MemoryEntry>> it = entries.entrySet().iterator();
@@ -107,12 +113,14 @@ public class ConversationMemory implements Memory {
             Map.Entry<String, MemoryEntry> oldest = it.next();
             it.remove();
             currentTokens -= oldest.getValue().getTokenCount();
-            compressedSummaries.add(oldest.getValue());
+            if (retainEvictedEntries) {
+                compressedSummaries.add(oldest.getValue());
+            }
         }
     }
 
     /**
-     * 获取已压缩淘汰的记忆摘要
+     * 获取已淘汰的原始条目。MemoryManager 的辅助窗口不保留这些条目。
      */
     public List<MemoryEntry> getCompressedSummaries() {
         return Collections.unmodifiableList(compressedSummaries);

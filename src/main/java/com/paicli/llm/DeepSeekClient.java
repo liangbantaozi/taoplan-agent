@@ -56,6 +56,11 @@ public class DeepSeekClient extends AbstractOpenAiCompatibleClient {
     }
 
     @Override
+    public boolean supportsSampling() {
+        return true;
+    }
+
+    @Override
     protected OkHttpClient httpClient() {
         return HTTP_1_1_CLIENT;
     }

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 public interface LlmClient {
 
@@ -15,6 +16,15 @@ public interface LlmClient {
     String getModelName();
 
     String getProviderName();
+
+    /** 支持逐请求输出上限、明确用量和纯文本响应的模型可选择启用。 */
+    default boolean supportsSampling() {
+        return false;
+    }
+
+    default ChatResponse sampleText(List<Message> messages, int maxTokens, BooleanSupplier active) throws IOException {
+        throw new IOException("Model does not support bounded sampling");
+    }
 
     default int maxContextWindow() {
         return 128_000;

@@ -39,7 +39,13 @@ Plans are validated and presented as dependency-aware DAGs before execution. Pre
 
 ### Multi-Agent Team
 
-Team mode coordinates planning, execution, review, retries, and shared resource budgets.
+Team mode coordinates planning, execution, review, retries, and shared resource budgets. Worker handoffs keep the original constraints and dependency status, with bounded head and tail excerpts from prior results. Planner and Worker can consult relevant facts saved for the current project.
+
+Java callers can explicitly enable read-only Team checkpoints with `AgentOrchestrator.runReadOnlyBatch`. The caller supplies the authorized files, private local storage, and an AES key. Each call executes one complete dependency batch. See the [checkpoint contract](docs/agents-reference.md#team-只读检查点).
+
+Interactive Team can delegate work and reviews to models in an explicit user allowlist. The selected session model remains the Planner. Routing is off by default. When enabled, Team adds a final evidence review and reports actual calls and tokens per alias. See [Team model routing configuration](docs/agents-reference.md#team-模型路由).
+
+When review is required, the reviewer must return a JSON boolean in `approved`. An unavailable or invalid review stops the step and blocks its dependents. Explicit rejections and eligible failed checks share two retries. Team reports command exit status separately from review approval. A zero exit code alone cannot confirm that tests ran or passed.
 
 ![Multi-Agent Team collaboration](docs/images/team-collaboration.png)
 
@@ -180,7 +186,11 @@ After a plan is generated:
 
 TaoPlanAgent supports stdio and Streamable HTTP MCP servers. User-level configuration is loaded from `~/.paicli/mcp.json`, and project-level configuration can be placed in `.paicli/mcp.json`.
 
-The default Chrome DevTools MCP integration requires Node.js and `npx`. Check its status with:
+The built-in launcher uses `npx -y chrome-devtools-mcp@0.23.0 --isolated=true`. Use a supported Node.js release such as Node.js 22.12+ in the 22.x line, `npx`, and current stable Chrome. `/browser connect` uses automatic connection and requires Chrome 144+ with remote debugging enabled. `/browser connect <port>` uses the existing CDP port path. [Chrome DevTools MCP v0.23.0 configuration](https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/chrome-devtools-mcp-v0.23.0/README.md#configuration)
+
+Existing config files keep their contents. The exact old generated `npx -y chrome-devtools-mcp@latest --isolated=true` configuration uses 0.23.0 for the running CLI process. Other explicit package versions and compatible launch options carry through mode changes. Options such as a custom Chrome executable are used only in modes that support them.
+
+Check the integration status with:
 
 ```text
 /mcp
@@ -188,7 +198,11 @@ The default Chrome DevTools MCP integration requires Node.js and `npx`. Check it
 /browser status
 ```
 
-MCP OAuth and `sampling/createMessage` are not implemented yet. Authenticated remote servers currently use headers populated from environment variables.
+Configure OAuth per Streamable HTTP server with an `oauth` object containing the registered public `clientId`, optional `scope`, and optional `callbackPort`. Run `/mcp login <name>` and open the displayed URL. Register the loopback URI `http://127.0.0.1:<port>/callback` with the provider. Port `0` selects an available port. The CLI uses an authorization code with S256 PKCE and keeps the bearer token in memory. Log in again after expiration or HTTP 401. This implementation uses same-origin authorization endpoints. Servers that use static headers can continue to populate them from environment variables.
+
+Set `"autoRestart": true` on a stdio server for up to three delayed reconnect attempts. An interrupted call fails, and a successful reconnect rediscovers tools and resources. `/mcp restart <name>` starts a new retry cycle.
+
+Set `"sampling": true` on a stdio server to enable text sampling during an interactive desktop Team run with DeepSeek. The server can request sampling while it has one pending tool call. Confirm the complete request before it goes to DeepSeek and separately confirm the complete text result before it goes back to the server. The CLI uses separate dialogs and shares Team's model call, token, and time budgets. The sampling request carries only the approved text, with a maximum output of 1,024 tokens. HTTP, headless sessions, and other model backends do not advertise sampling. MCP tool annotations can tighten permission requirements.
 
 ### Runtime API and background tasks
 
@@ -261,6 +275,7 @@ Independent tool calls in one model response can run concurrently. Plan and Team
 | --- | --- |
 | `/plan [task]` | Use Plan-and-Execute for the next or supplied task |
 | `/team [task]` | Use Multi-Agent Team mode |
+| `/review [--staged\|--base <ref>\|<base>...<head>\|--patch <path>] [focus]` | Run strict read-only local PR / diff code review (`PR_REVIEWER`) |
 | `/cancel` | Request cancellation of the active task |
 | `/hitl on\|off` | Enable or disable human approval |
 | `/mcp` | Show MCP server and tool status |

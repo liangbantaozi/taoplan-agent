@@ -11,6 +11,7 @@ import com.paicli.prompt.PromptAssembler;
 import com.paicli.prompt.PromptContext;
 import com.paicli.prompt.PromptMode;
 import com.paicli.prompt.ProjectMemoryLoader;
+import com.paicli.runtime.CancellationContext;
 import com.paicli.skill.SkillContextBuffer;
 import com.paicli.skill.SkillIndexFormatter;
 import com.paicli.skill.SkillRegistry;
@@ -56,14 +57,44 @@ public class SubAgent {
     private final ConversationHistoryCompactor historyCompactor;
     private final PromptAssembler promptAssembler = PromptAssembler.createDefault();
     private TeamRunBudget teamRunBudget;
+    static final String ROUTED_HANDOFF_TOO_LARGE = "接收窗口无法容纳交接及工具定义";
+    private TeamRunBudget.ModelIdentity routedModel;
+    private String plannerInstructions = "";
+    private boolean finalReview;
+    private String savedProjectContext = "";
+    private final java.util.Set<Path> checkpointFiles;
+    private boolean narrowedTools;
+
+    void setSavedProjectContext(String context) {
+        savedProjectContext = context;
+    }
+
+    private ToolAccessContext accessContext() {
+        if (checkpointFiles != null) return ToolAccessContext.role("PR_REVIEWER");
+        return routedModel == null ? toolAccessContext
+                : toolAccessContext.withModel(routedModel.provider(), routedModel.model(), true);
+    }
+
+    private List<LlmClient.Tool> visibleTools() {
+        if (finalReview || !llmClient.supportsTools()) return null;
+        List<LlmClient.Tool> tools = toolRegistry.getToolDefinitions(accessContext());
+        return checkpointFiles == null ? tools : tools.stream()
+                .filter(tool -> "read_file".equals(tool.name())).toList();
+    }
 
     public SubAgent(String name, AgentRole role, LlmClient llmClient, ToolRegistry toolRegistry) {
+        this(name, role, llmClient, toolRegistry, null);
+    }
+
+    SubAgent(String name, AgentRole role, LlmClient llmClient, ToolRegistry toolRegistry,
+             java.util.Set<Path> checkpointFiles) {
         this.name = name;
         this.role = role;
         this.llmClient = llmClient;
         this.toolRegistry = toolRegistry;
-        this.toolAccessContext = ToolAccessContext.role(role.name());
-        this.toolRegistry.setCurrentModel(llmClient.getProviderName(), llmClient.getModelName());
+        this.toolAccessContext = ToolAccessContext.role(role.name())
+                .withModel(llmClient.getProviderName(), llmClient.getModelName(), false);
+        this.checkpointFiles = checkpointFiles == null ? null : java.util.Set.copyOf(checkpointFiles);
         this.conversationHistory = new ArrayList<>();
         this.historyCompactor = new ConversationHistoryCompactor(llmClient);
         this.conversationHistory.add(LlmClient.Message.system(getSystemPrompt()));
@@ -83,9 +114,55 @@ public class SubAgent {
         this.skillContextBuffer = skillContextBuffer;
     }
 
+    void setRoutedModel(TeamRunBudget.ModelIdentity model, boolean finalReview) {
+        this.routedModel = model;
+        this.finalReview = finalReview;
+        refreshSystemPrompt();
+    }
+
+    void setPlannerRouting(TeamModelRouting routing) {
+        plannerInstructions = routing == null ? "" : "\n\n" + routing.instructions();
+        setRoutedModel(routing == null ? null : new TeamRunBudget.ModelIdentity(
+                "planner", llmClient.getProviderName(), llmClient.getModelName()), false);
+    }
+
     /** 仅由 Team 编排器设置；普通 ReAct / 单独 SubAgent 不受该预算影响。 */
     public void setTeamRunBudget(TeamRunBudget teamRunBudget) {
         this.teamRunBudget = teamRunBudget;
+        // 摘要调用与角色调用共用同一份 Team 预算。
+        historyCompactor.setLlmClient(teamRunBudget != null
+                ? new LlmClient() {
+                    @Override
+                    public ChatResponse chat(List<Message> messages, List<Tool> tools) throws IOException {
+                        return chat(messages, tools, StreamListener.NO_OP);
+                    }
+
+                    @Override
+                    public ChatResponse chat(List<Message> messages, List<Tool> tools, StreamListener listener)
+                            throws IOException {
+                        if (routedModel != null && StepHandoff.available(messages, tools, effectiveWindow()) < 0) {
+                            throw new IOException("摘要请求超出接收窗口");
+                        }
+                        if (CancellationContext.isCancelled() || !teamRunBudget.tryReserveLlmCall(routedModel)) {
+                            throw new IOException("Team 摘要调用已取消或超出预算");
+                        }
+                        ChatResponse response;
+                        try {
+                            response = llmClient.chat(messages, tools, listener);
+                        } catch (IOException | RuntimeException e) {
+                            teamRunBudget.recordFailedLlmCall();
+                            throw e;
+                        }
+                        if (routedModel != null) recordTraceLlmCall(role.name() + " " + name + " summary", response);
+                        if (!teamRunBudget.recordLlmResponse(routedModel, response)) {
+                            throw new IOException(teamRunBudget.exhaustedReason());
+                        }
+                        return response;
+                    }
+
+                    @Override public String getModelName() { return llmClient.getModelName(); }
+                    @Override public String getProviderName() { return llmClient.getProviderName(); }
+                } : llmClient);
     }
 
     /**
@@ -93,11 +170,12 @@ public class SubAgent {
      */
     private String getSystemPrompt() {
         return promptAssembler.assemble(promptMode(), PromptContext.builder()
-                .projectMemoryContext(buildProjectMemoryContext())
-                .externalContext(buildExternalContext())
-                .skillIndex(buildSkillIndex())
-                .toolsEnabled(llmClient == null || llmClient.supportsTools())
-                .build());
+                .projectMemoryContext(checkpointFiles == null && !finalReview ? buildProjectMemoryContext() : "")
+                .memoryContext(checkpointFiles == null && !finalReview ? savedProjectContext : "")
+                .externalContext(checkpointFiles == null && !finalReview ? buildExternalContext() : "")
+                .skillIndex(checkpointFiles == null && !finalReview ? buildSkillIndex() : "")
+                .toolsEnabled(!finalReview && llmClient.supportsTools())
+                .build()) + plannerInstructions;
     }
 
     private PromptMode promptMode() {
@@ -108,12 +186,18 @@ public class SubAgent {
         };
     }
 
-    private void maybeCompactHistory(PrintStream out) {
+    private void maybeCompactHistory(PrintStream out, List<LlmClient.Tool> requestTools) {
         if (historyCompactor == null) return;
-        ContextProfile profile = toolRegistry == null ? null : toolRegistry.getContextProfile();
-        if (profile == null) return;
+        ContextProfile toolProfile = toolRegistry == null ? null : toolRegistry.getContextProfile();
+        ContextProfile llmProfile = llmClient == null ? null : ContextProfile.from(llmClient);
+        int trigger = toolProfile != null && llmProfile != null
+                ? Math.min(toolProfile.compressionTriggerTokens(), llmProfile.compressionTriggerTokens())
+                : toolProfile != null ? toolProfile.compressionTriggerTokens()
+                : llmProfile != null ? llmProfile.compressionTriggerTokens() : -1;
+        if (trigger < 0) return;
         try {
-            boolean compacted = historyCompactor.compactIfNeeded(conversationHistory, profile.compressionTriggerTokens());
+            boolean compacted = historyCompactor.compactIfNeeded(conversationHistory, trigger,
+                    com.paicli.memory.TokenBudget.estimateToolTokens(requestTools));
             if (compacted && out != null) {
                 out.println("📦 [" + name + "] 上下文接近窗口上限，已把早期对话压缩为摘要后继续。");
             }
@@ -181,15 +265,66 @@ public class SubAgent {
      * 避免多个 Agent 同时写入 System.out 造成输出交错。
      */
     public AgentMessage execute(AgentMessage task, PrintStream out) {
+        return execute(task, out, null);
+    }
+
+    private AgentMessage execute(AgentMessage task, PrintStream out, StepVerification verification) {
+        return execute(task, out, verification, null, null);
+    }
+
+    AgentMessage executeWithHandoff(AgentMessage task, StepHandoff handoff, String feedback,
+                                    PrintStream out, StepVerification verification) {
+        return execute(task, out, verification, handoff, feedback);
+    }
+
+    private AgentMessage execute(AgentMessage task, PrintStream out, StepVerification verification,
+                                 StepHandoff handoff, String feedback) {
         log.info("[{}] executing task from {}: type={}", name, task.fromAgent(), task.type());
         pruneHistoricalImagePayloads();
         refreshSystemPrompt();
-        String taskContent = prependSkillBodies(task.content());
+        String taskContent = checkpointFiles == null && routedModel == null ? prependSkillBodies(task.content()) : task.content();
+        List<LlmClient.Tool> tools = visibleTools();
+        narrowedTools = false;
+        if (handoff != null) {
+            if (feedback != null) {
+                // The handoff carries current constraints and feedback, so stale attempts are unnecessary.
+                clearHistory();
+            }
+            int window = effectiveWindow();
+            try {
+                taskContent = handoff.render(taskContent, feedback, conversationHistory, tools, window);
+            } catch (IllegalArgumentException first) {
+                if (routedModel != null) {
+                    return AgentMessage.error(name, role, ROUTED_HANDOFF_TOO_LARGE);
+                }
+                if (tools == null || checkpointFiles != null) {
+                    return AgentMessage.error(name, role, first.getMessage());
+                }
+                try {
+                    List<LlmClient.Tool> selected = new ArrayList<>();
+                    String rendered = handoff.render(taskContent, feedback, conversationHistory, selected, window);
+                    for (LlmClient.Tool tool : tools) {
+                        selected.add(tool);
+                        try {
+                            rendered = handoff.render(taskContent, feedback, conversationHistory, selected, window);
+                        } catch (IllegalArgumentException excluded) {
+                            selected.remove(selected.size() - 1);
+                        }
+                    }
+                    narrowedTools = selected.size() != tools.size();
+                    tools = List.copyOf(selected);
+                    taskContent = rendered;
+                } catch (IllegalArgumentException noRoom) {
+                    return AgentMessage.error(name, role, noRoom.getMessage());
+                }
+            }
+        }
 
-        // 将任务注入对话
-        conversationHistory.add(ImageReferenceParser.userMessage(
-                taskContent,
-                Path.of(toolRegistry.getProjectPath())));
+        // 路由规划者只接收用户原文。步骤、依赖和审查反馈中的引用均为普通文本。
+        boolean parseReferences = checkpointFiles == null && (routedModel == null || role == AgentRole.PLANNER);
+        conversationHistory.add(parseReferences
+                ? ImageReferenceParser.userMessage(taskContent, Path.of(toolRegistry.getProjectPath()))
+                : LlmClient.Message.user(taskContent));
 
         SubAgentStreamRenderer streamRenderer = new SubAgentStreamRenderer(name, role, out);
 
@@ -197,6 +332,10 @@ public class SubAgent {
 
         // 与 Agent.java 对称：主退出条件 = LLM 自决，budget 仅在 token / 停滞 / 硬轮数兜底。
         while (true) {
+            if (CancellationContext.isCancelled()) {
+                streamRenderer.finish();
+                return AgentMessage.error(name, role, "用户取消");
+            }
             if (teamRunBudget != null && !teamRunBudget.checkWithinBudget()) {
                 streamRenderer.finish();
                 return AgentMessage.error(name, role, teamRunBudget.exhaustedReason());
@@ -214,17 +353,34 @@ public class SubAgent {
             budget.beginIteration();
 
             // 调 LLM 前评估 conversationHistory 是否接近 window 上限；超阈值压缩早期消息为摘要。
-            injectPendingLspDiagnostics(out);
-            maybeCompactHistory(out);
+            if (checkpointFiles == null && routedModel == null) injectPendingLspDiagnostics(out);
+            List<LlmClient.Tool> requestTools = handoff == null && checkpointFiles == null && routedModel == null
+                    ? visibleTools() : tools;
+            maybeCompactHistory(out, requestTools);
+            if (checkpointFiles != null
+                    && StepHandoff.available(conversationHistory, tools, llmClient.maxContextWindow()) < 0) {
+                streamRenderer.finish();
+                return AgentMessage.error(name, role, "只读请求超出接收窗口");
+            }
+            if (routedModel != null && (StepHandoff.available(conversationHistory, tools, effectiveWindow()) < 0
+                    || (!llmClient.supportsImageInput()
+                        && conversationHistory.stream().anyMatch(LlmClient.Message::hasImageContent)))) {
+                streamRenderer.finish();
+                return AgentMessage.error(name, role, "请求超出接收窗口或模型不支持该图片输入");
+            }
 
             try {
-                if (teamRunBudget != null && !teamRunBudget.tryReserveLlmCall()) {
+                if (CancellationContext.isCancelled()) {
+                    streamRenderer.finish();
+                    return AgentMessage.error(name, role, "用户取消");
+                }
+                if (teamRunBudget != null && !teamRunBudget.tryReserveLlmCall(routedModel)) {
                     streamRenderer.finish();
                     return AgentMessage.error(name, role, teamRunBudget.exhaustedReason());
                 }
                 LlmClient.ChatResponse response = llmClient.chat(
                         conversationHistory,
-                        llmClient.supportsTools() ? toolRegistry.getToolDefinitions(toolAccessContext) : null,
+                        requestTools,
                         streamRenderer
                 );
                 LlmTraceLogger.logReasoning(log,
@@ -234,12 +390,16 @@ public class SubAgent {
 
                 budget.recordTokens(response.inputTokens(), response.outputTokens(), response.cachedInputTokens());
                 recordTraceLlmCall(role.name() + " " + name, response);
-                if (teamRunBudget != null && !teamRunBudget.recordLlmResponse(response)) {
+                if (teamRunBudget != null && !teamRunBudget.recordLlmResponse(routedModel, response)) {
                     streamRenderer.finish();
                     return AgentMessage.error(name, role, teamRunBudget.exhaustedReason());
                 }
 
                 if (response.hasToolCalls()) {
+                    if (!allowedToolCalls(response.toolCalls(), tools)) {
+                        streamRenderer.finish();
+                        return AgentMessage.error(name, role, "工具请求不在本次允许范围内");
+                    }
                     budget.recordToolCalls(response.toolCalls());
                     printToolCalls(out, response.toolCalls());
                     conversationHistory.add(LlmClient.Message.assistant(
@@ -257,6 +417,17 @@ public class SubAgent {
                         return AgentMessage.error(name, role, teamRunBudget.exhaustedReason());
                     }
                     List<ToolExecutionResult> toolResults = executeToolCalls(response.toolCalls());
+                    if (verification != null) {
+                        verification.observeBatch(toolResults);
+                        if (routedModel != null && verification.denied()) {
+                            streamRenderer.finish();
+                            return AgentMessage.error(name, role, "操作被拒绝或跳过，停止重试");
+                        }
+                    }
+                    if (checkpointFiles != null && toolResults.stream().anyMatch(SubAgent::failedCheckpointRead)) {
+                        streamRenderer.finish();
+                        return AgentMessage.error(name, role, "检查点只读工具未成功完成");
+                    }
                     for (ToolExecutionResult toolResult : toolResults) {
                         conversationHistory.add(LlmClient.Message.tool(toolResult.id(), toolResult.result()));
                     }
@@ -271,7 +442,9 @@ public class SubAgent {
 
                 return AgentMessage.result(name, role, response.content());
 
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
+                if (e instanceof RuntimeException runtime && routedModel == null) throw runtime;
+                if (teamRunBudget != null) teamRunBudget.recordFailedLlmCall();
                 log.error("[{}] LLM call failed", name, e);
                 streamRenderer.finish();
                 return AgentMessage.error(name, role, "LLM 调用失败: " + e.getMessage());
@@ -287,13 +460,17 @@ public class SubAgent {
     }
 
     public AgentMessage executeWithContext(AgentMessage task, String context, PrintStream out) {
+        return executeWithContext(task, context, out, null);
+    }
+
+    AgentMessage executeWithContext(AgentMessage task, String context, PrintStream out, StepVerification verification) {
         String enrichedContent = task.content();
         if (context != null && !context.isEmpty()) {
             enrichedContent = context + "\n\n当前任务：" + task.content();
         }
         AgentMessage enrichedTask = new AgentMessage(task.fromAgent(), task.fromRole(),
                 enrichedContent, task.type());
-        return execute(enrichedTask, out);
+        return execute(enrichedTask, out, verification);
     }
 
     /**
@@ -304,9 +481,27 @@ public class SubAgent {
     }
 
     public AgentMessage review(String originalTask, String executionResult, PrintStream out) {
-        String reviewInput = "原始任务：" + originalTask + "\n\n执行结果：\n" + executionResult;
+        return review(originalTask, executionResult, out, null);
+    }
+
+    AgentMessage review(String originalTask, String executionResult, PrintStream out, StepVerification verification) {
+        String prefix = "原始任务：" + originalTask + "\n\n执行结果：\n";
+        if (verification != null) {
+            pruneHistoricalImagePayloads();
+            refreshSystemPrompt();
+            int window = effectiveWindow();
+            int room = StepHandoff.available(conversationHistory, visibleTools(), window)
+                    - com.paicli.memory.MemoryEntry.estimateTokens(prefix);
+            if (room < 32) return AgentMessage.error(name, role, "审查窗口无法容纳约束及结果");
+            executionResult = StepHandoff.preview(executionResult, room);
+        }
+        String reviewInput = prefix + executionResult;
         AgentMessage reviewTask = AgentMessage.task("orchestrator", reviewInput);
-        return execute(reviewTask, out);
+        return execute(reviewTask, out, verification);
+    }
+
+    private int effectiveWindow() {
+        return Math.min(llmClient.maxContextWindow(), toolRegistry.getContextProfile().maxContextWindow());
     }
 
     /**
@@ -350,6 +545,34 @@ public class SubAgent {
         log.info("[{}] injected LSP diagnostics into sub-agent conversation", name);
     }
 
+    private static boolean failedCheckpointRead(ToolExecutionResult result) {
+        String text = result.result();
+        return result.timedOut() || text == null || text.startsWith("工具执行失败")
+                || text.startsWith("读取文件失败") || text.startsWith("用户取消")
+                || text.startsWith("🛡️") || text.startsWith("[HITL]");
+    }
+
+    private boolean allowedToolCalls(List<LlmClient.ToolCall> calls, List<LlmClient.Tool> visible) {
+        if (!narrowedTools && checkpointFiles == null && routedModel == null) return true;
+        for (LlmClient.ToolCall call : calls) {
+            if (call.function() == null || visible == null
+                    || visible.stream().noneMatch(tool -> tool.name().equals(call.function().name()))) return false;
+            if (checkpointFiles != null) {
+                try {
+                    String raw = JSON_MAPPER.readTree(call.function().arguments()).path("path").textValue();
+                    if (raw == null) return false;
+                    Path root = Path.of(toolRegistry.getProjectPath()).toRealPath();
+                    Path requested = root.resolve(Path.of(raw));
+                    if (!requested.equals(requested.normalize()) || !checkpointFiles.contains(requested)
+                            || !requested.equals(requested.toRealPath())) return false;
+                } catch (IOException | RuntimeException invalid) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     private List<ToolExecutionResult> executeToolCalls(List<LlmClient.ToolCall> toolCalls) {
         List<ToolInvocation> invocations = new ArrayList<>();
         for (LlmClient.ToolCall toolCall : toolCalls) {
@@ -363,7 +586,7 @@ public class SubAgent {
         if (invocations.size() > 1) {
             log.info("[{}] executing {} tool calls in parallel", name, invocations.size());
         }
-        return toolRegistry.executeTools(invocations, toolAccessContext);
+        return toolRegistry.executeTools(invocations, accessContext());
     }
 
     private void appendImageToolMessages(List<ToolExecutionResult> toolResults) {
@@ -460,7 +683,9 @@ public class SubAgent {
     private void recordTraceLlmCall(String source, LlmClient.ChatResponse response) {
         RunTraceCollector trace = toolRegistry.getTraceCollector();
         if (trace != null && response != null) {
-            trace.recordLlmCall(source, response.inputTokens(), response.outputTokens(), response.cachedInputTokens());
+            String model = routedModel == null ? "" : " [" + routedModel.alias() + " "
+                    + routedModel.provider() + "/" + routedModel.model() + "]";
+            trace.recordLlmCall(source + model, response.inputTokens(), response.outputTokens(), response.cachedInputTokens());
         }
     }
 

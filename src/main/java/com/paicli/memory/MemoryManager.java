@@ -45,7 +45,8 @@ public class MemoryManager {
 
     private MemoryManager(LlmClient llmClient, ContextProfile contextProfile, LongTermMemory longTermMemory) {
         this.contextProfile = contextProfile;
-        this.shortTermMemory = new ConversationMemory(contextProfile.shortTermMemoryBudget());
+        // 辅助检索只读取当前窗口，无需在窗口外长期持有淘汰原文。
+        this.shortTermMemory = new ConversationMemory(contextProfile.shortTermMemoryBudget(), false);
         this.longTermMemory = longTermMemory != null ? longTermMemory : new LongTermMemory();
         this.compressor = new ContextCompressor(llmClient);
         this.retriever = new MemoryRetriever(shortTermMemory, this.longTermMemory);
@@ -83,7 +84,6 @@ public class MemoryManager {
                 MemoryEntry.estimateTokens(content)
         );
         shortTermMemory.store(entry);
-        compressIfNeeded();
     }
 
     /**
@@ -98,7 +98,6 @@ public class MemoryManager {
                 MemoryEntry.estimateTokens(content)
         );
         shortTermMemory.store(entry);
-        compressIfNeeded();
     }
 
     // 工具结果在记忆中的最大长度（完整结果已在任务消息历史里，记忆只需保留摘要）
@@ -120,7 +119,6 @@ public class MemoryManager {
                 MemoryEntry.estimateTokens(content)
         );
         shortTermMemory.store(entry);
-        compressIfNeeded();
     }
 
     /**
@@ -172,6 +170,27 @@ public class MemoryManager {
     }
 
     /**
+     * Team 由调用方按角色选择查询及预算。仅检索当前工作区已保存的事实，不回退到全局记忆。
+     */
+    public String buildTeamProjectContext(String query, int maxTokens, String projectPath) {
+        if (query == null || query.isBlank() || query.length() > 4096 || maxTokens <= 0
+                || projectPath == null || projectPath.isBlank()) {
+            return "";
+        }
+        String projectKey;
+        try {
+            projectKey = normalizeProjectKey(projectPath);
+        } catch (IllegalArgumentException | SecurityException e) {
+            return "";
+        }
+        if (!projectKey.equals(currentProject)) {
+            return "";
+        }
+        int limit = Math.min(maxTokens, contextProfile.memoryContextTokens());
+        return retriever.buildContextForQuery(query, limit, projectKey, true);
+    }
+
+    /**
      * 记录 token 使用
      */
     public void recordTokenUsage(int inputTokens, int outputTokens) {
@@ -183,7 +202,7 @@ public class MemoryManager {
     }
 
     /**
-     * 检查并触发压缩（由 Agent 在 LLM 调用前主动调用）
+     * 显式按阈值生成短期记忆摘要。普通写入只维护滑动窗口，请求历史由独立压缩器管理。
      *
      * @return 是否执行了压缩
      */

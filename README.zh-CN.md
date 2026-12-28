@@ -136,8 +136,15 @@ mvn test -DskipTests=false
 - 普通输入支持 `@server:protocol://path` 显式引用 resource，提交给 Agent 前展开为 `<resource>` 内联块
 - 被动处理 `notifications/tools/list_changed`、`notifications/resources/list_changed`、`notifications/resources/updated`
 - 运行中输入 `/cancel` 并回车可请求取消当前 Agent run
-- CLI 命令：`/mcp`、`/mcp restart <name>`、`/mcp logs <name>`、`/mcp disable <name>`、`/mcp enable <name>`、`/mcp resources <name>`、`/mcp prompts <name>`
+- CLI 命令：`/mcp`、`/mcp restart <name>`、`/mcp login <name>`、`/mcp logs <name>`、`/mcp disable <name>`、`/mcp enable <name>`、`/mcp resources <name>`、`/mcp prompts <name>`
 - `~/.paicli/mcp.json` 不存在时会自动创建默认 chrome-devtools 配置；项目级 `.paicli/mcp.json` 仍可按 server 名覆盖
+
+### MCP 恢复、OAuth 与 sampling
+
+- stdio server 可单独设置 `"autoRestart": true`。断线时当前调用失败，最多延迟重连 3 次。重连后重新发现工具和资源。使用 `/mcp restart <name>` 可重置重试次数。
+- Streamable HTTP server 可配置 `oauth`，填写预注册公共客户端的 `clientId`，按需填写 `scope` 和 `callbackPort`。运行 `/mcp login <name>` 后打开终端显示的授权链接。回调地址为 `http://127.0.0.1:<port>/callback`，端口设为 `0` 时由系统分配。当前仅支持同源授权端点、授权码和 S256 PKCE。令牌仅存内存，过期或收到 HTTP 401 后需再次登录。原有静态请求头配置仍可继续使用。
+- stdio server 可单独设置 `"sampling": true`。有桌面图形环境的交互式 Team 运行选择 DeepSeek 时，server 在恰有一个待完成工具调用期间可发起文本请求。独立窗口先确认发送完整请求，再确认返回完整结果。模型仅收到获准的请求文本，输出上限为 1,024 token。sampling 与 Team 共用模型调用次数、token 和时长预算。HTTP、无图形会话及其他模型后端不宣告此能力。
+- 工具声明中的 annotations 只能收紧现有角色和权限策略。
 
 ### 第十二期：长上下文工程
 
@@ -560,7 +567,7 @@ google-chrome --remote-debugging-port=9222 --user-data-dir=/tmp/paicli-chrome-pr
 帮我看下 @filesystem:file://README.md 这份文档
 ```
 
-OAuth 和 `sampling/createMessage` 当前未实现；远程 server 需要鉴权时仍使用 `headers` + 环境变量注入 Bearer token。
+OAuth 和 `sampling/createMessage` 的配置与支持范围见上文的「MCP 恢复、OAuth 与 sampling」。
 
 ### 3. 编译运行
 
@@ -716,6 +723,7 @@ I
 - `/plan <任务>` - 直接用 Plan-and-Execute 模式执行这条任务
 - `/team` - 下一条任务使用 Multi-Agent 协作模式
 - `/team <任务>` - 直接用 Multi-Agent 协作模式执行这条任务
+- `/review [--staged|--base <ref>|<base>...<head>|--patch <path>] [关注点]` - 对当前工作区、暂存区、分支对比或项目内补丁文件执行严格只读代码审查（`PR_REVIEWER` 角色，仅本地只读探索工具）
 - `/cancel` - 运行中请求取消当前任务；空闲时会提示当前没有正在运行的任务
 - `/hitl on` - 启用危险操作人工审批（HITL）
 - `/hitl off` - 关闭 HITL 审批

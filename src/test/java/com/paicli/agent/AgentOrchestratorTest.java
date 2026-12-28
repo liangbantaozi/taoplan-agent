@@ -231,7 +231,7 @@ class AgentOrchestratorTest {
         assertFalse(orchestrator.parseReviewApproval("代码质量不合格"));
 
         // 含肯定关键词的非 JSON 文本
-        assertTrue(orchestrator.parseReviewApproval("审查通过，代码质量良好"));
+        assertFalse(orchestrator.parseReviewApproval("审查通过，代码质量良好"));
 
         // 既无肯定关键词也无 JSON：保守判为不通过
         assertFalse(orchestrator.parseReviewApproval("hmm"));

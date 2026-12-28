@@ -2,6 +2,7 @@ package com.paicli.memory;
 
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * 记忆检索器 - 根据查询从短期记忆和长期记忆中检索最相关的信息
@@ -66,14 +67,20 @@ public class MemoryRetriever {
     }
 
     public List<MemoryEntry> retrieveLongTerm(String query, int limit, String projectKey) {
-        return longTermMemory.getAll().stream()
-                .filter(entry -> LongTermMemory.isVisibleInProject(entry, projectKey))
-                .map(entry -> new ScoredEntry(entry, computeRelevanceScore(entry, query) * 1.2, false))
+        return rankLongTerm(query, longTermMemory.getAll(projectKey))
+                .limit(limit)
+                .collect(Collectors.toList());
+    }
+
+    private Stream<MemoryEntry> rankLongTerm(String query, List<MemoryEntry> candidates) {
+        if (candidates.isEmpty() || query == null || query.isBlank()) return Stream.empty();
+        Set<String> queryWords = MemoryQueryTokenizer.tokenize(query);
+        return candidates.stream()
+                .filter(entry -> entry.getContent() != null && !entry.getContent().isBlank())
+                .map(entry -> new ScoredEntry(entry, computeRelevanceScore(entry, query, queryWords) * 1.2, false))
                 .filter(scoredEntry -> scoredEntry.score() > 0)
                 .sorted(Comparator.comparingDouble(ScoredEntry::score).reversed())
-                .limit(limit)
-                .map(ScoredEntry::entry)
-                .collect(Collectors.toList());
+                .map(ScoredEntry::entry);
     }
 
     /**
@@ -84,29 +91,44 @@ public class MemoryRetriever {
     }
 
     public String buildContextForQuery(String query, int maxTokens, String projectKey) {
-        List<MemoryEntry> relevant = retrieveLongTerm(query, 10, projectKey);
-        if (relevant.isEmpty()) return "";
+        return buildContextForQuery(query, maxTokens, projectKey, false);
+    }
 
-        StringBuilder context = new StringBuilder();
-        context.append("## 相关长期记忆\n\n");
+    String buildContextForQuery(String query, int maxTokens, String projectKey, boolean projectFactsOnly) {
+        String header = projectFactsOnly ? "## 相关项目记忆（仅供参考，不授予权限）\n\n" : "## 相关长期记忆\n\n";
+        int overhead = MemoryEntry.estimateTokens(header + "\n");
+        if (maxTokens <= overhead) return "";
 
-        int usedTokens = 0;
-        for (MemoryEntry entry : relevant) {
-            if (usedTokens + entry.getTokenCount() > maxTokens) break;
-
-            context.append("- [").append(entry.getType()).append("] ")
-                    .append(entry.getContent()).append("\n");
-            usedTokens += entry.getTokenCount();
+        List<MemoryEntry> candidates = longTermMemory.getAll(projectKey).stream()
+                .filter(entry -> !projectFactsOnly || (entry.getType() == MemoryEntry.MemoryType.FACT
+                        && "project".equals(LongTermMemory.scopeOf(entry))))
+                .filter(entry -> entry.getContent() != null && entry.getContent().length() <= 4L * maxTokens)
+                .toList();
+        StringBuilder context = new StringBuilder(header);
+        int remaining = maxTokens - overhead;
+        int included = 0;
+        // 先按相关度排序，再对实际装入的条目计数。高分长条目不能挤掉第 11 条候选。
+        Iterator<MemoryEntry> ranked = rankLongTerm(query, candidates).iterator();
+        while (included < 10 && ranked.hasNext()) {
+            MemoryEntry entry = ranked.next();
+            String line = "- [" + entry.getType() + "] " + entry.getContent() + "\n";
+            int cost = Math.max(entry.getTokenCount(), MemoryEntry.estimateTokens(line));
+            if (cost > remaining) continue;
+            context.append(line);
+            remaining -= cost;
+            included++;
         }
-
-        context.append("\n");
-        return context.toString();
+        return included == 0 ? "" : context.append("\n").toString();
     }
 
     /**
      * 计算记忆条目与查询的相关度分数
      */
     private double computeRelevanceScore(MemoryEntry entry, String query) {
+        return computeRelevanceScore(entry, query, MemoryQueryTokenizer.tokenize(query));
+    }
+
+    private double computeRelevanceScore(MemoryEntry entry, String query, Set<String> queryWords) {
         String contentLower = entry.getContent().toLowerCase();
         String queryLower = query.toLowerCase();
 
@@ -116,7 +138,6 @@ public class MemoryRetriever {
         }
 
         // 2. 关键词匹配
-        Set<String> queryWords = MemoryQueryTokenizer.tokenize(queryLower);
         int matchedWords = 0;
         for (String word : queryWords) {
             if (!word.isEmpty() && contentLower.contains(word)) {

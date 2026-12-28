@@ -14,6 +14,7 @@ final class CliCommandParser {
         SWITCH_MODEL,
         SWITCH_PLAN,
         SWITCH_TEAM,
+        REVIEW,
         SWITCH_HITL,
         MEMORY_STATUS,
         MEMORY_CLEAR,
@@ -31,6 +32,7 @@ final class CliCommandParser {
         RESTORE_SNAPSHOT,
         MCP_LIST,
         MCP_RESTART,
+        MCP_LOGIN,
         MCP_LOGS,
         MCP_DISABLE,
         MCP_ENABLE,
@@ -121,6 +123,14 @@ final class CliCommandParser {
 
         if (trimmed.regionMatches(true, 0, "/team ", 0, 6)) {
             return new ParsedCommand(CommandType.SWITCH_TEAM, trimmed.substring(6).trim());
+        }
+
+        if (trimmed.equalsIgnoreCase("/review")) {
+            return new ParsedCommand(CommandType.REVIEW, null);
+        }
+
+        if (trimmed.regionMatches(true, 0, "/review ", 0, 8)) {
+            return new ParsedCommand(CommandType.REVIEW, trimmed.substring(8).trim());
         }
 
         if (trimmed.equalsIgnoreCase("/hitl on")) {
@@ -301,6 +311,9 @@ final class CliCommandParser {
 
         if (trimmed.regionMatches(true, 0, "/mcp restart ", 0, 13)) {
             return new ParsedCommand(CommandType.MCP_RESTART, trimmed.substring(13).trim());
+        }
+        if (trimmed.regionMatches(true, 0, "/mcp login ", 0, 11)) {
+            return new ParsedCommand(CommandType.MCP_LOGIN, trimmed.substring(11).trim());
         }
 
         if (trimmed.regionMatches(true, 0, "/mcp logs ", 0, 10)) {

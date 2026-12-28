@@ -1,7 +1,10 @@
 package com.paicli.agent;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.paicli.config.PaiCliConfig;
 import com.paicli.llm.LlmClient;
 import com.paicli.memory.MemoryManager;
 import com.paicli.runtime.CancellationContext;
@@ -56,6 +59,18 @@ public class AgentOrchestrator {
     private Supplier<String> externalContextSupplier = () -> "";
     private String userTaskContext = "";
     private TeamRunBudget teamRunBudget;
+    private boolean projectMemoryEnabled = true;
+    private TeamModelRouting modelRouting;
+    private com.paicli.skill.SkillRegistry skillRegistry;
+
+    public void setProjectMemoryEnabled(boolean enabled) {
+        projectMemoryEnabled = enabled;
+    }
+
+    private void selectProjectMemory(SubAgent agent, String query, int limit) {
+        agent.setSavedProjectContext(projectMemoryEnabled
+                ? memoryManager.buildTeamProjectContext(query, limit, toolRegistry.getProjectPath()) : "");
+    }
 
     // 执行步骤的数据结构（package-private 供测试访问）
     record ExecutionStep(String id, String description, String type,
@@ -119,6 +134,20 @@ public class AgentOrchestrator {
         reviewer.setExternalContextSupplier(this.externalContextSupplier);
     }
 
+    public AgentOrchestrator withConfiguredModelRouting(PaiCliConfig config) {
+        return withModelRouting(TeamModelRouting.fromConfig(config, llmClient));
+    }
+
+    AgentOrchestrator withModelRouting(TeamModelRouting routing) {
+        modelRouting = routing;
+        planner.setPlannerRouting(routing);
+        return this;
+    }
+
+    public boolean modelRoutingEnabled() {
+        return modelRouting != null;
+    }
+
     /**
      * 把 Skill 系统下发给所有 SubAgent。Multi-Agent 三个角色共享同一 SkillRegistry（索引一致），
      * 但共享同一 SkillContextBuffer——简化实现，避免角色级 buffer 隔离的工程开销。
@@ -126,6 +155,7 @@ public class AgentOrchestrator {
      */
     public void setSkillSystem(com.paicli.skill.SkillRegistry skillRegistry,
                                com.paicli.skill.SkillContextBuffer skillContextBuffer) {
+        this.skillRegistry = skillRegistry;
         planner.setSkillRegistry(skillRegistry);
         planner.setSkillContextBuffer(skillContextBuffer);
         for (SubAgent worker : workers) {
@@ -140,9 +170,31 @@ public class AgentOrchestrator {
      * 运行多 Agent 协作任务
      */
     public String run(String userInput) {
+        return run(userInput, TeamRunBudget.fromSystemProperties());
+    }
+
+    public String run(String userInput, TeamRunBudget budget) {
+        if (modelRoutingEnabled()) budget.requireMeteredResponses();
+        String result = runTeam(userInput, budget);
+        if (!modelRoutingEnabled() || budget.modelUsage().isEmpty()) return result;
+        StringBuilder usage = new StringBuilder("\nTeam 模型用量（金额未知）\n");
+        budget.modelUsage().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey(Comparator.comparing(TeamRunBudget.ModelIdentity::alias)))
+                .forEach(entry -> {
+                    var identity = entry.getKey();
+                    var item = entry.getValue();
+                    usage.append("  %s (%s/%s) %d 次调用，%d 次用量未知，输入 %d / 输出 %d / 缓存输入 %d%n"
+                            .formatted(identity.alias(), identity.provider(), identity.model(), item.calls(),
+                                    item.calls() - item.meteredResponses(), item.input(), item.output(),
+                                    item.cachedInput()));
+                });
+        return result + usage;
+    }
+
+    private String runTeam(String userInput, TeamRunBudget budget) {
         log.info("Multi-Agent run started: inputLength={}", userInput == null ? 0 : userInput.length());
         userTaskContext = userInput == null ? "" : userInput.trim();
-        teamRunBudget = TeamRunBudget.fromSystemProperties();
+        teamRunBudget = java.util.Objects.requireNonNull(budget);
         setTeamRunBudget(teamRunBudget);
         RunTraceCollector trace = toolRegistry.getTraceCollector();
         if (trace != null) {
@@ -159,7 +211,8 @@ public class AgentOrchestrator {
         out.println("🧑‍💼 规划者正在分析任务...\n");
 
         AgentMessage planMessage = AgentMessage.task("orchestrator",
-                "请为以下任务制定执行计划：\n" + userInput);
+                modelRoutingEnabled() ? userInput : "请为以下任务制定执行计划：\n" + userInput);
+        selectProjectMemory(planner, userTaskContext, 256);
         AgentMessage planResult = planner.execute(planMessage, out);
         planner.clearHistory();
         if (CancellationContext.isCancelled()) {
@@ -177,7 +230,21 @@ public class AgentOrchestrator {
         }
 
         // 2. 解析计划
-        List<ExecutionStep> steps = parsePlan(planResult.content());
+        List<ExecutionStep> steps;
+        TeamModelRouting.Plan routedPlan = null;
+        if (modelRoutingEnabled()) {
+            try {
+                JsonNode root = REVIEW_JSON.readTree(unfenceJson(planResult.content()));
+                steps = parsePlan(root);
+                routedPlan = modelRouting.validate(root, steps);
+            } catch (JsonProcessingException | IllegalArgumentException e) {
+                String failure = e instanceof IllegalArgumentException ? e.getMessage() : "路由计划 JSON 无效";
+                finishTrace(false, failure);
+                return "❌ 规划失败：" + failure;
+            }
+        } else {
+            steps = parsePlan(planResult.content());
+        }
         if (steps.isEmpty()) {
             finishTrace(false, "无法解析执行计划");
             return "❌ 规划失败：无法解析执行计划\n原始输出:\n" + planResult.content();
@@ -189,7 +256,6 @@ public class AgentOrchestrator {
 
         // 3. 执行阶段：按依赖顺序分配给执行者
         out.println(AnsiStyle.heading("⚡ 第二阶段：执行"));
-        Map<String, Integer> retryCount = new ConcurrentHashMap<>();
         int singleStepCursor = 0;
         int batchIndex = 0;
 
@@ -209,14 +275,14 @@ public class AgentOrchestrator {
                 ExecutionStep step = executable.get(0);
                 SubAgent worker = workers.get(singleStepCursor % workers.size());
                 singleStepCursor++;
-                String context = buildStepContext(steps, step);
-                runStep(step, steps, retryCount, worker, reviewer, context, out);
+                StepHandoff context = StepHandoff.forStep(userTaskContext, steps, step);
+                runStep(step, steps, worker, reviewer, context, out, assignment(routedPlan, step));
                 worker.clearHistory();
             } else {
                 // 多步批次：真正并行执行，每步用独立的 PrintStream 缓冲，完成后按 step_id 顺序 flush
                 out.println("⚡ 批次 #" + batchIndex + "：" + executable.size()
                         + " 个独立步骤并行执行（最多 " + workers.size() + " 个并发 Worker）\n");
-                runBatchParallel(executable, steps, retryCount);
+                runBatchParallel(executable, steps, routedPlan);
             }
         }
 
@@ -228,11 +294,23 @@ public class AgentOrchestrator {
         }
 
         // 6. 汇总结果
-        String finalResult = buildFinalResult(steps);
+        String finalReviewFailure = null;
+        if (routedPlan != null && steps.stream().allMatch(step -> step.status() == StepStatus.COMPLETED)) {
+            finalReviewFailure = reviewRoutedResult(routedPlan, steps);
+        }
+        String finalResult = buildFinalResult(steps, finalReviewFailure);
+        if (routedPlan != null && finalReviewFailure == null
+                && steps.stream().allMatch(step -> step.status() == StepStatus.COMPLETED)) {
+            finalResult += "\n✅ 最终审查通过。\n";
+        }
         memoryManager.addAssistantMessage("[多Agent结果] " + finalResult);
 
-        finishTrace(!finalResult.startsWith("⚠️") && !finalResult.startsWith("❌"),
-                teamRunBudget.exhaustedReason());
+        String failureReason = teamRunBudget.exhaustedReason();
+        if (failureReason == null) {
+            failureReason = steps.stream().filter(step -> step.status() == StepStatus.FAILED)
+                    .map(step -> "[" + step.id() + "] " + step.result()).findFirst().orElse(finalReviewFailure);
+        }
+        finishTrace(!finalResult.startsWith("⚠️") && !finalResult.startsWith("❌"), failureReason);
         return finalResult;
     }
 
@@ -252,60 +330,64 @@ public class AgentOrchestrator {
                 cleaned = cleaned.substring(jsonStart);
             }
 
-            JsonNode root = mapper.readTree(cleaned);
-            JsonNode stepsNode = root.path("steps");
-
-            if (!stepsNode.isArray() || stepsNode.isEmpty()) {
-                // 尝试 "tasks" 字段（兼容 Plan-and-Execute 的格式）
-                stepsNode = root.path("tasks");
-            }
-
-            if (!stepsNode.isArray() || stepsNode.isEmpty()) {
-                log.warn("Plan JSON has no 'steps' or 'tasks' array");
-                return List.of();
-            }
-
-            List<ExecutionStep> steps = new ArrayList<>();
-            Map<String, String> idMapping = new HashMap<>();
-            int stepIndex = 1;
-
-            // 第一遍：创建步骤（重编号）
-            for (JsonNode stepNode : stepsNode) {
-                String originalId = stepNode.path("id").asText();
-                String newId = "step_" + stepIndex++;
-                idMapping.put(originalId, newId);
-
-                String description = stepNode.path("description").asText();
-                String type = stepNode.path("type").asText("COMMAND");
-                steps.add(ExecutionStep.pending(newId, description, type, new ArrayList<>()));
-            }
-
-            // 第二遍：建立依赖
-            stepIndex = 1;
-            for (JsonNode stepNode : stepsNode) {
-                String newId = "step_" + stepIndex++;
-                JsonNode depsNode = stepNode.path("dependencies");
-                if (depsNode.isArray()) {
-                    List<String> deps = new ArrayList<>();
-                    for (JsonNode dep : depsNode) {
-                        String mapped = idMapping.getOrDefault(dep.asText(), dep.asText());
-                        deps.add(mapped);
-                    }
-                    // 替换步骤的依赖
-                    int idx = stepIndex - 2;
-                    if (idx >= 0 && idx < steps.size()) {
-                        ExecutionStep old = steps.get(idx);
-                        steps.set(idx, new ExecutionStep(old.id(), old.description(), old.type(),
-                                deps, old.result(), old.status()));
-                    }
-                }
-            }
-
-            return steps;
+            return parsePlan(mapper.readTree(cleaned));
         } catch (Exception e) {
             log.error("Failed to parse plan JSON", e);
             return List.of();
         }
+    }
+
+    private List<ExecutionStep> parsePlan(JsonNode root) {
+        if (root == null) return List.of();
+        JsonNode stepsNode = root.path("steps");
+
+        if (!stepsNode.isArray() || stepsNode.isEmpty()) {
+            // 尝试 "tasks" 字段（兼容 Plan-and-Execute 的格式）
+            stepsNode = root.path("tasks");
+        }
+
+        if (!stepsNode.isArray() || stepsNode.isEmpty()) {
+            log.warn("Plan JSON has no 'steps' or 'tasks' array");
+            return List.of();
+        }
+
+        List<ExecutionStep> steps = new ArrayList<>();
+        Map<String, String> idMapping = new HashMap<>();
+        int stepIndex = 1;
+
+        // 第一遍：创建步骤（重编号）
+        for (JsonNode stepNode : stepsNode) {
+            String originalId = stepNode.path("id").asText();
+            String newId = "step_" + stepIndex++;
+            idMapping.put(originalId, newId);
+
+            String description = stepNode.path("description").asText();
+            String type = stepNode.path("type").asText("COMMAND");
+            steps.add(ExecutionStep.pending(newId, description, type, new ArrayList<>()));
+        }
+
+        // 第二遍：建立依赖
+        stepIndex = 1;
+        for (JsonNode stepNode : stepsNode) {
+            String newId = "step_" + stepIndex++;
+            JsonNode depsNode = stepNode.path("dependencies");
+            if (depsNode.isArray()) {
+                List<String> deps = new ArrayList<>();
+                for (JsonNode dep : depsNode) {
+                    String mapped = idMapping.getOrDefault(dep.asText(), dep.asText());
+                    deps.add(mapped);
+                }
+                // 替换步骤的依赖
+                int idx = stepIndex - 2;
+                if (idx >= 0 && idx < steps.size()) {
+                    ExecutionStep old = steps.get(idx);
+                    steps.set(idx, new ExecutionStep(old.id(), old.description(), old.type(),
+                            deps, old.result(), old.status()));
+                }
+            }
+        }
+
+        return steps;
     }
 
     /**
@@ -324,85 +406,59 @@ public class AgentOrchestrator {
                 .toList();
     }
 
-    /**
-     * 解析检查者的审批结果
-     *
-     * 解析失败时采取保守策略：默认判为"不通过"，避免在审查者异常输出时让问题结果直接放行。
-     */
-    boolean parseReviewApproval(String reviewContent) {
-        if (reviewContent == null || reviewContent.isEmpty()) {
-            log.warn("Reviewer returned empty content, defaulting to rejected");
-            return false;
-        }
+    private enum ReviewDecision { APPROVED, REJECTED, UNCONFIRMED }
+
+    private static final ObjectMapper REVIEW_JSON = new ObjectMapper()
+            .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+    private static ReviewDecision reviewDecision(String content) {
+        if (content == null || content.isBlank()) return ReviewDecision.UNCONFIRMED;
         try {
-            String cleaned = reviewContent.replaceAll("```json\\s*", "")
-                    .replaceAll("```\\s*", "")
-                    .trim();
-            JsonNode root = mapper.readTree(cleaned);
-            JsonNode approvedNode = root.path("approved");
-            if (approvedNode.isMissingNode() || approvedNode.isNull()) {
-                log.warn("Reviewer JSON missing 'approved' field, defaulting to rejected");
-                return false;
-            }
-            return approvedNode.asBoolean(false);
-        } catch (Exception e) {
-            // 无法解析 JSON：必须同时不含否定关键词且含有肯定关键词，才视为通过
-            String lower = reviewContent.toLowerCase();
-            boolean hasNegativeKeyword = lower.contains("未通过") || lower.contains("不通过")
-                    || lower.contains("不合格") || lower.contains("有问题")
-                    || lower.contains("\"approved\": false") || lower.contains("\"approved\":false");
-            boolean hasPositiveKeyword = lower.contains("通过") || lower.contains("合格")
-                    || lower.contains("\"approved\": true") || lower.contains("\"approved\":true");
-            if (hasNegativeKeyword) {
-                return false;
-            }
-            if (!hasPositiveKeyword) {
-                log.warn("Reviewer output unparseable and contains no explicit approval, defaulting to rejected");
-                return false;
-            }
-            return true;
+            JsonNode approved = REVIEW_JSON.readTree(unfenceJson(content)).path("approved");
+            if (!approved.isBoolean()) return ReviewDecision.UNCONFIRMED;
+            return approved.booleanValue() ? ReviewDecision.APPROVED : ReviewDecision.REJECTED;
+        } catch (JsonProcessingException e) {
+            return ReviewDecision.UNCONFIRMED;
         }
     }
 
+    private static String unfenceJson(String content) {
+        String json = content.strip();
+        if (json.startsWith("```") && json.endsWith("```") && json.length() >= 6) {
+            json = json.substring(3, json.length() - 3).strip();
+            if (json.startsWith("json")) json = json.substring(4).stripLeading();
+        }
+        return json;
+    }
+
+    boolean parseReviewApproval(String reviewContent) {
+        return reviewDecision(reviewContent) == ReviewDecision.APPROVED;
+    }
+
     /**
-     * 解析检查者反馈的问题
+     * 按问题、建议的顺序合并反馈，重复内容只保留第一次。
      */
     String parseReviewIssues(String reviewContent) {
-        if (reviewContent == null || reviewContent.isEmpty()) {
-            return "";
-        }
+        String fallback = "审查未通过，请改进执行结果";
+        if (reviewContent == null || reviewContent.isBlank()) return fallback;
         try {
-            String cleaned = reviewContent.replaceAll("```json\\s*", "")
-                    .replaceAll("```\\s*", "")
-                    .trim();
-            JsonNode root = mapper.readTree(cleaned);
-
-            JsonNode issuesNode = root.path("issues");
-            if (issuesNode.isArray() && !issuesNode.isEmpty()) {
-                StringBuilder sb = new StringBuilder();
-                for (JsonNode issue : issuesNode) {
-                    sb.append("- ").append(issue.asText()).append("\n");
+            JsonNode root = REVIEW_JSON.readTree(unfenceJson(reviewContent));
+            Set<String> feedback = new LinkedHashSet<>();
+            for (String field : List.of("issues", "suggestions")) {
+                JsonNode entries = root.path(field);
+                if (!entries.isArray()) continue;
+                for (JsonNode entry : entries) {
+                    String text = entry.textValue();
+                    if (text != null && !text.isBlank()) feedback.add(text.strip());
                 }
-                return sb.toString().trim();
             }
-
-            JsonNode suggestionsNode = root.path("suggestions");
-            if (suggestionsNode.isArray() && !suggestionsNode.isEmpty()) {
-                StringBuilder sb = new StringBuilder();
-                for (JsonNode suggestion : suggestionsNode) {
-                    sb.append("- ").append(suggestion.asText()).append("\n");
-                }
-                return sb.toString().trim();
-            }
-
-            // 返回 summary 作为备选
-            String summary = root.path("summary").asText();
-            if (!summary.isEmpty()) {
-                return summary;
-            }
-        } catch (Exception ignored) {
+            if (!feedback.isEmpty()) return "- " + String.join("\n- ", feedback);
+            String summary = root.path("summary").textValue();
+            return summary == null || summary.isBlank() ? fallback : summary.strip();
+        } catch (JsonProcessingException ignored) {
+            return fallback;
         }
-        return "审查未通过，请改进执行结果";
     }
 
     /**
@@ -435,7 +491,7 @@ public class AgentOrchestrator {
      * 流式输出写入步骤本地的 ByteArrayOutputStream；所有任务完成后按 step_id 顺序将缓冲区 flush 到 stdout。
      */
     private void runBatchParallel(List<ExecutionStep> batch, List<ExecutionStep> steps,
-                                  Map<String, Integer> retryCount) {
+                                  TeamModelRouting.Plan routedPlan) {
         int parallelism = Math.min(batch.size(), workers.size());
         ExecutorService executor = Executors.newFixedThreadPool(parallelism, r -> {
             Thread t = new Thread(r, "paicli-multi-agent");
@@ -446,11 +502,12 @@ public class AgentOrchestrator {
         Map<String, ByteArrayOutputStream> buffers = new ConcurrentHashMap<>();
         List<Future<?>> futures = new ArrayList<>();
 
+        List<ExecutionStep> batchStart = List.copyOf(steps);
         for (ExecutionStep step : batch) {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             buffers.put(step.id(), baos);
             PrintStream stepOut = new PrintStream(baos, true, StandardCharsets.UTF_8);
-            String context = buildStepContext(steps, step);
+            StepHandoff context = StepHandoff.forStep(userTaskContext, batchStart, step);
 
             futures.add(executor.submit(() -> {
                 SubAgent worker = null;
@@ -459,7 +516,7 @@ public class AgentOrchestrator {
                 localReviewer.setTeamRunBudget(teamRunBudget);
                 try {
                     worker = workerPool.take();
-                    runStep(step, steps, retryCount, worker, localReviewer, context, stepOut);
+                    runStep(step, steps, worker, localReviewer, context, stepOut, assignment(routedPlan, step));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     updateStep(steps, step.id(), step.withFailed("并行执行被中断"));
@@ -507,109 +564,158 @@ public class AgentOrchestrator {
      * 此方法被串行和并行两条路径共享，通过 {@code out} 控制流式输出目的地。
      */
     private void runStep(ExecutionStep step, List<ExecutionStep> steps,
-                         Map<String, Integer> retryCount,
-                         SubAgent worker, SubAgent reviewer, String context,
-                         PrintStream out) {
+                         SubAgent worker, SubAgent reviewer, StepHandoff context, PrintStream out,
+                         TeamModelRouting.Assignment assignment) {
+        if (assignment != null) {
+            worker = routedAgent("worker-" + step.id(), AgentRole.WORKER, assignment.worker(), false);
+            reviewer = routedAgent("reviewer-" + step.id(), AgentRole.REVIEWER, assignment.reviewer(), false);
+        }
         out.println("🛠️ " + worker.getName() + " 执行步骤 [" + step.id() + "]: " + step.description());
         recordTraceStep("team step " + step.id());
-        if (CancellationContext.isCancelled()) {
-            updateStep(steps, step.id(), step.withFailed("用户取消"));
-            out.println("⏹️ 步骤 [" + step.id() + "] 已取消\n");
-            return;
-        }
+        String acceptance = assignment == null ? "" : "\n验收条件：" + assignment.acceptance();
+        AgentMessage task = AgentMessage.task("orchestrator", step.description() + acceptance);
+        StepVerification verification = new StepVerification(toolRegistry);
+        String lastResult = null;
+        String feedback = null;
+        selectProjectMemory(worker, step.description(), 192);
+        boolean upgraded = false;
 
-        AgentMessage taskMsg = AgentMessage.task("orchestrator", step.description());
-        AgentMessage result = worker.executeWithContext(taskMsg, context, out);
-        if (CancellationContext.isCancelled()) {
-            updateStep(steps, step.id(), step.withFailed("用户取消"));
-            out.println("⏹️ 步骤 [" + step.id() + "] 已取消\n");
-            return;
-        }
-
-        if (result.type() == AgentMessage.Type.ERROR) {
-            updateStep(steps, step.id(), step.withFailed(result.content()));
-            out.println("❌ 步骤 [" + step.id() + "] 执行失败：" + result.content() + "\n");
-            return;
-        }
-        if (result.content() == null || result.content().isBlank()) {
-            updateStep(steps, step.id(), step.withFailed("执行结果为空"));
-            out.println("❌ 步骤 [" + step.id() + "] 执行失败：结果为空\n");
-            return;
-        }
-
-        if (shouldSkipStepReview(step)) {
-            updateStep(steps, step.id(), step.withResult(result.content()));
-            out.println("ℹ️ 步骤 [" + step.id() + "] 明确只读，跳过逐步骤审查\n");
-            return;
-        }
-
-        out.println("🔍 " + reviewer.getName() + " 正在审查步骤 [" + step.id() + "] 的结果...");
-        AgentMessage reviewResult = reviewer.review(buildReviewTask(step), result.content(), out);
-        reviewer.clearHistory();
-
-        if (reviewResult.type() == AgentMessage.Type.ERROR) {
-            log.warn("Reviewer failed for step {}: {}", step.id(), reviewResult.content());
-            out.println("⚠️ 步骤 [" + step.id() + "] 审查阶段 LLM 调用失败，保留当前执行结果\n");
-            updateStep(steps, step.id(), step.withResult(result.content()));
-            return;
-        }
-
-        boolean approved = parseReviewApproval(reviewResult.content());
-        String acceptedResult = result.content();
-
-        if (approved) {
-            updateStep(steps, step.id(), step.withResult(acceptedResult));
-            out.println("✅ 步骤 [" + step.id() + "] 审查通过\n");
-            return;
-        }
-
-        int retries = retryCount.getOrDefault(step.id(), 0);
-        String issues = parseReviewIssues(reviewResult.content());
-        log.info("Step {} rejected (retry {}/{}): {}", step.id(), retries, MAX_RETRIES_PER_STEP, issues);
-
-        while (!approved && retries < MAX_RETRIES_PER_STEP) {
-            retries++;
-            retryCount.put(step.id(), retries);
-            out.println("⚠️ 步骤 [" + step.id() + "] 审查未通过，正在重新执行...");
-            out.println("   反馈: " + issues + "\n");
-
-            String feedbackContext = context + "\n\n之前的执行结果被审查拒绝，原因：\n" + issues;
-            AgentMessage retryResult = worker.executeWithContext(taskMsg, feedbackContext, out);
-            if (retryResult.type() == AgentMessage.Type.ERROR) {
-                log.warn("Step {} retry {} failed at LLM layer: {}", step.id(), retries, retryResult.content());
-                issues = "重试时 LLM 调用失败：" + retryResult.content();
-                approved = false;
-                continue;
+        for (int attempt = 0; attempt <= MAX_RETRIES_PER_STEP; attempt++) {
+            if (CancellationContext.isCancelled()) {
+                failStep(step, steps, out, "用户取消", lastResult);
+                return;
             }
-            if (retryResult.content() == null || retryResult.content().isBlank()) {
-                acceptedResult = "执行结果为空";
-                approved = false;
-                issues = "执行结果为空";
-                log.info("Step {} retry {} returned empty result", step.id(), retries);
-                continue;
+            if (feedback != null) {
+                out.println("⚠️ 步骤 [" + step.id() + "] 重新执行，反馈：" + feedback);
             }
-
-            acceptedResult = retryResult.content();
-            AgentMessage retryReview = reviewer.review(buildReviewTask(step), acceptedResult, out);
-            reviewer.clearHistory();
-
-            if (retryReview.type() == AgentMessage.Type.ERROR) {
-                log.warn("Reviewer failed for step {} retry {}: {}", step.id(), retries, retryReview.content());
-                approved = true;
-                issues = "";
-                break;
+            verification.beginAttempt();
+            AgentMessage result = worker.executeWithHandoff(task, context, feedback, out, verification);
+            if (assignment != null && !upgraded && result.type() == AgentMessage.Type.ERROR
+                    && SubAgent.ROUTED_HANDOFF_TOO_LARGE.equals(result.content())
+                    && !CancellationContext.isCancelled() && teamRunBudget.checkWithinBudget()) {
+                TeamModelRouting.Target larger = modelRouting.largerWindow(assignment.worker(),
+                        toolRegistry.getContextProfile().maxContextWindow());
+                if (larger != null) {
+                    upgraded = true;
+                    out.println("📦 接收窗口不足，改用已授权别名 " + larger.alias());
+                    recordTraceStep("team route " + step.id() + " window upgrade " + larger.alias());
+                    worker = routedAgent(worker.getName(), AgentRole.WORKER, larger, false);
+                    selectProjectMemory(worker, step.description(), 192);
+                    result = worker.executeWithHandoff(task, context, feedback, out, verification);
+                }
+            }
+            if (CancellationContext.isCancelled()) {
+                failStep(step, steps, out, "用户取消", lastResult);
+                return;
+            }
+            if (result.type() == AgentMessage.Type.ERROR) {
+                failStep(step, steps, out, "执行失败：" + result.content(), lastResult);
+                return;
+            }
+            if (result.content() == null || result.content().isBlank()) {
+                failStep(step, steps, out, "执行结果为空", lastResult);
+                return;
+            }
+            lastResult = result.content();
+            boolean skip = shouldSkipStepReview(step);
+            ReviewDecision decision = ReviewDecision.UNCONFIRMED;
+            if (!skip && verification.unavailable() == null && verification.failure() == null) {
+                out.println("🔍 " + reviewer.getName() + " 正在审查步骤 [" + step.id() + "] 的结果...");
+                AgentMessage review;
+                try {
+                    review = reviewer.review(buildReviewTask(step) + acceptance + "\n工具证据：" + verification.summary(),
+                            lastResult, out, verification);
+                } catch (RuntimeException e) {
+                    teamRunBudget.recordFailedLlmCall();
+                    failStep(step, steps, out, "审查未确认：调用异常", lastResult);
+                    return;
+                } finally {
+                    reviewer.clearHistory();
+                }
+                if (CancellationContext.isCancelled()) {
+                    failStep(step, steps, out, "用户取消", lastResult);
+                    return;
+                }
+                if (review.type() == AgentMessage.Type.ERROR) {
+                    String reason = teamRunBudget.exhaustedReason();
+                    failStep(step, steps, out, "审查未确认：" + (reason == null ? "调用失败" : reason), lastResult);
+                    return;
+                }
+                decision = reviewDecision(review.content());
+                if (decision == ReviewDecision.UNCONFIRMED) {
+                    failStep(step, steps, out, "审查未确认：无有效布尔审批结果", lastResult);
+                    return;
+                }
+                if (decision == ReviewDecision.REJECTED) feedback = parseReviewIssues(review.content());
             }
 
-            approved = parseReviewApproval(retryReview.content());
-            issues = parseReviewIssues(retryReview.content());
+            if (verification.unavailable() != null) {
+                failStep(step, steps, out, "验证未确认：" + verification.unavailable(), lastResult);
+                return;
+            }
+            String failure = verification.failure();
+            if (failure != null) {
+                feedback = "步骤验证失败：" + failure;
+            } else if (skip || decision == ReviewDecision.APPROVED) {
+                String label = skip ? "明确只读，跳过逐步骤审查" : "审查通过";
+                out.println("✅ 步骤 [" + step.id() + "] " + label + "。" + verification.summary());
+                updateStep(steps, step.id(), step.withResult(verification.summary() + "。Worker 结果：" + lastResult));
+                return;
+            }
+            if (verification.denied()) {
+                failStep(step, steps, out, "操作被拒绝或跳过，停止重试", lastResult);
+                return;
+            }
+            if (attempt == MAX_RETRIES_PER_STEP) {
+                String reason = failure == null ? "审查重试耗尽：" : "验证重试耗尽：";
+                failStep(step, steps, out, reason + feedback, lastResult);
+            }
         }
+    }
 
-        updateStep(steps, step.id(), step.withResult(acceptedResult));
-        if (approved) {
-            out.println("✅ 步骤 [" + step.id() + "] 重试后审查通过\n");
-        } else {
-            out.println("⚠️ 步骤 [" + step.id() + "] 超过最大重试次数，保留当前结果\n");
+    private static TeamModelRouting.Assignment assignment(TeamModelRouting.Plan plan, ExecutionStep step) {
+        return plan == null ? null : plan.assignments().get(step.id());
+    }
+
+    private SubAgent routedAgent(String name, AgentRole role, TeamModelRouting.Target target, boolean finalReview) {
+        SubAgent agent = new SubAgent(name, role, target.client(), toolRegistry);
+        agent.setRoutedModel(target.usageIdentity(), finalReview);
+        agent.setTeamRunBudget(teamRunBudget);
+        if (!finalReview) {
+            agent.setExternalContextSupplier(externalContextSupplier);
+            agent.setSkillRegistry(skillRegistry);
         }
+        return agent;
+    }
+
+    private String reviewRoutedResult(TeamModelRouting.Plan plan, List<ExecutionStep> steps) {
+        recordTraceStep("team final review " + plan.finalReviewer().alias());
+        SubAgent finalReviewer = routedAgent("final-reviewer", AgentRole.REVIEWER, plan.finalReviewer(), true);
+        StringBuilder task = new StringBuilder("""
+                汇总复核用户原始任务和各步执行证据，检查各验收条件及整体目标。
+                证据不足则拒绝，命令退出码为 0 无法单独证明测试通过。
+                仅返回 JSON 对象，包含布尔 approved 和 issues 数组。
+                """);
+        for (ExecutionStep step : steps) {
+            task.append(step.id()).append(" 验收条件：").append(plan.assignments().get(step.id()).acceptance())
+                    .append('\n');
+        }
+        AgentMessage result = finalReviewer.executeWithHandoff(AgentMessage.task("orchestrator", task.toString()),
+                new StepHandoff(userTaskContext, List.copyOf(steps)), null, out, null);
+        if (CancellationContext.isCancelled()) return "最终审查已取消";
+        if (result.type() == AgentMessage.Type.ERROR) return "最终审查未确认：" + result.content();
+        return switch (reviewDecision(result.content())) {
+            case APPROVED -> null;
+            case REJECTED -> "最终审查拒绝：" + parseReviewIssues(result.content());
+            case UNCONFIRMED -> "最终审查未确认：无有效布尔审批结果";
+        };
+    }
+
+    private void failStep(ExecutionStep step, List<ExecutionStep> steps, PrintStream out,
+                          String reason, String lastResult) {
+        String retained = lastResult == null ? "" : "\n最后执行结果（未验收）：" + lastResult;
+        updateStep(steps, step.id(), step.withFailed(reason + retained));
+        out.println("❌ 步骤 [" + step.id() + "] " + reason);
     }
 
     private void recordTracePlanMetrics(PlanTraceMetrics metrics) {
@@ -663,28 +769,158 @@ public class AgentOrchestrator {
         return readOnly && noWrite && noCommand;
     }
 
-    private String buildStepContext(List<ExecutionStep> steps, ExecutionStep currentStep) {
-        StringBuilder context = new StringBuilder();
-        context.append("总任务上下文：\n");
-        if (!userTaskContext.isBlank()) {
-            context.append("用户原始任务与约束：").append(userTaskContext).append("\n\n");
-        }
+    public record ReadOnlyBatch(int completedBatch, boolean finished, String summary) {}
 
-        for (ExecutionStep step : steps) {
-            if (step.status() == StepStatus.COMPLETED && currentStep.dependencies().contains(step.id())) {
-                context.append("已完成的依赖步骤 [").append(step.id()).append("]: ")
-                        .append(step.description()).append("\n");
-                if (step.result() != null && !step.result().isBlank()) {
-                    String preview = step.result().length() > 500
-                            ? step.result().substring(0, 500) + "..."
-                            : step.result();
-                    context.append("结果：").append(preview).append("\n");
-                }
-                context.append("\n");
+    /**
+     * Explicitly execute one read-only DAG batch. Batch zero starts a fresh run.
+     * The caller supplies a private local directory, an independently managed AES key,
+     * and an authorization identity that changes when model or access policy changes.
+     */
+    public synchronized ReadOnlyBatch runReadOnlyBatch(String task, java.nio.file.Path privateDirectory,
+            javax.crypto.SecretKey key, String authorization, Set<java.nio.file.Path> allowedFiles,
+            int completedBatch) throws java.io.IOException {
+        if (modelRoutingEnabled()) throw new IllegalStateException("只读检查点仅允许固定单模型");
+        if (task == null || task.isBlank() || authorization == null || authorization.isBlank()
+                || completedBatch < 0 || completedBatch > 64) {
+            throw new IllegalArgumentException("检查点需要原始任务、有效授权和批次号");
+        }
+        allowedFiles = Set.copyOf(allowedFiles);
+        java.nio.file.Path root = java.nio.file.Path.of(toolRegistry.getProjectPath()).toRealPath();
+        TeamReadOnlyCheckpoint store = new TeamReadOnlyCheckpoint(privateDirectory, root, key);
+        var identity = new TeamReadOnlyCheckpoint.Identity(root.toString(), llmClient.getProviderName(),
+                llmClient.getModelName(), llmClient.maxContextWindow(), llmClient.supportsTools(),
+                llmClient.getClass().getName(), authorization, task);
+        Map<String, String> hashes = TeamReadOnlyCheckpoint.fingerprint(root, allowedFiles);
+        Set<java.nio.file.Path> readable = new HashSet<>();
+        allowedFiles.forEach(file -> readable.add(root.resolve(file)));
+        TeamRunBudget budget;
+        List<ExecutionStep> steps;
+        if (completedBatch == 0) {
+            budget = TeamRunBudget.fromSystemProperties();
+            budget.requireMeteredResponses();
+            requireActiveBatch();
+            store.claim(0);
+            SubAgent restrictedPlanner = checkpointAgent("planner", AgentRole.PLANNER, budget, readable);
+            AgentMessage plan = restrictedPlanner.execute(AgentMessage.task("orchestrator",
+                    "请为以下任务制定执行计划：仅可只读读取已授权文件，步骤限 FILE_READ / ANALYSIS。\n" + task), out);
+            if (plan.type() == AgentMessage.Type.ERROR || plan.content() == null) {
+                throw new java.io.IOException("只读检查点规划失败");
+            }
+            steps = parseReadOnlyPlan(plan.content());
+        } else {
+            TeamReadOnlyCheckpoint.State saved = store.load(completedBatch);
+            if (!identity.equals(saved.identity()) || !hashes.equals(saved.sourceHashes())) {
+                throw new java.io.IOException("检查点的任务、项目文件、模型或授权已变化");
+            }
+            steps = new ArrayList<>(saved.steps());
+            validateReadOnlyPlan(steps);
+            if (steps.stream().allMatch(step -> step.status() == StepStatus.COMPLETED)) {
+                return new ReadOnlyBatch(completedBatch, true, buildFinalResult(steps, null));
+            }
+            budget = TeamRunBudget.resume(saved.budget());
+            requireActiveBatch();
+            store.claim(completedBatch);
+        }
+        validateReadOnlyPlan(steps);
+        SubAgent worker = checkpointAgent("worker", AgentRole.WORKER, budget, readable);
+        for (ExecutionStep step : getExecutableSteps(steps)) {
+            requireActiveBatch();
+            var handoff = StepHandoff.forStep(task, steps, step);
+            var verification = new StepVerification(toolRegistry);
+            var result = worker.executeWithHandoff(AgentMessage.task("orchestrator", step.description()),
+                    handoff, null, out, verification);
+            worker.clearHistory();
+            if (result.type() != AgentMessage.Type.RESULT || result.content() == null
+                    || result.content().isBlank() || verification.unavailable() != null) {
+                throw new java.io.IOException("只读批次未完成，检查点停止");
+            }
+            updateStep(steps, step.id(), step.withResult("限定文件只读工具。Worker 结果：" + result.content()));
+        }
+        requireActiveBatch();
+        if (!hashes.equals(TeamReadOnlyCheckpoint.fingerprint(root, allowedFiles)) || !budget.checkWithinBudget()) {
+            throw new java.io.IOException("项目文件已变化或批次预算已耗尽");
+        }
+        int batch = completedBatch + 1;
+        store.save(new TeamReadOnlyCheckpoint.State(batch, identity, hashes, budget.checkpoint(), steps));
+        boolean finished = steps.stream().allMatch(step -> step.status() == StepStatus.COMPLETED);
+        return new ReadOnlyBatch(batch, finished, finished ? buildFinalResult(steps, null) : "已完成只读批次 " + batch);
+    }
+
+    private SubAgent checkpointAgent(String name, AgentRole role, TeamRunBudget budget,
+                                     Set<java.nio.file.Path> readable) {
+        SubAgent agent = new SubAgent(name, role, llmClient, toolRegistry, readable);
+        agent.setTeamRunBudget(budget);
+        return agent;
+    }
+
+    private static void requireActiveBatch() throws java.io.IOException {
+        if (CancellationContext.isCancelled()) throw new java.io.IOException("只读批次已取消");
+    }
+
+    private List<ExecutionStep> parseReadOnlyPlan(String output) throws java.io.IOException {
+        String json = output.strip();
+        if (json.startsWith("```") && json.endsWith("```") && json.length() >= 6) {
+            json = json.substring(3, json.length() - 3).strip();
+            if (json.startsWith("json")) json = json.substring(4).stripLeading();
+        }
+        JsonNode root = REVIEW_JSON.readTree(json);
+        JsonNode nodes = root == null ? null : root.get("steps");
+        if (nodes == null || !nodes.isArray() || nodes.isEmpty() || nodes.size() > 64) {
+            throw new java.io.IOException("只读计划需要有效的 steps 数组");
+        }
+        Set<String> ids = new HashSet<>();
+        for (JsonNode node : nodes) {
+            JsonNode dependencies = node.get("dependencies");
+            if (!node.path("id").isTextual() || node.path("id").asText().isBlank()
+                    || !ids.add(node.path("id").asText()) || !node.path("description").isTextual()
+                    || !node.path("type").isTextual() || (dependencies != null && !dependencies.isArray())) {
+                throw new java.io.IOException("只读计划包含无效或重复的步骤");
             }
         }
+        for (JsonNode node : nodes) {
+            Set<String> uniqueDeps = new HashSet<>();
+            for (JsonNode dep : node.path("dependencies")) {
+                if (!dep.isTextual() || !ids.contains(dep.asText()) || !uniqueDeps.add(dep.asText())) {
+                    throw new java.io.IOException("只读计划包含未知或重复的依赖");
+                }
+            }
+        }
+        return parsePlan(mapper.writeValueAsString(root));
+    }
 
-        return context.toString();
+    private void validateReadOnlyPlan(List<ExecutionStep> steps) throws java.io.IOException {
+        if (steps.isEmpty() || steps.size() > 64) throw new java.io.IOException("检查点计划规模无效");
+        List<ExecutionStep> pending = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (ExecutionStep step : steps) {
+            if (!seen.add(step.id()) || step.description().isBlank()
+                    || !Set.of("FILE_READ", "ANALYSIS").contains(step.type().strip().toUpperCase(Locale.ROOT))
+                    || !(step.status() == StepStatus.COMPLETED || step.status() == StepStatus.PENDING)
+                    || (step.status() == StepStatus.COMPLETED) != (step.result() != null)) {
+                throw new java.io.IOException("检查点步骤状态或类型无效");
+            }
+            pending.add(ExecutionStep.pending(step.id(), step.description(), step.type(), step.dependencies()));
+        }
+        Set<String> completed = new HashSet<>();
+        steps.stream().filter(step -> step.status() == StepStatus.COMPLETED)
+                .forEach(step -> completed.add(step.id()));
+        while (true) {
+            List<ExecutionStep> next = getExecutableSteps(pending);
+            if (next.isEmpty() || next.stream().noneMatch(step -> completed.contains(step.id()))) break;
+            if (next.stream().anyMatch(step -> !completed.remove(step.id()))) {
+                throw new java.io.IOException("检查点未处于完整批次边界");
+            }
+            for (ExecutionStep step : next) updateStep(pending, step.id(), step.withResult(""));
+        }
+        if (!completed.isEmpty()) throw new java.io.IOException("检查点依赖状态无效");
+        while (true) {
+            List<ExecutionStep> next = getExecutableSteps(pending);
+            if (next.isEmpty()) break;
+            for (ExecutionStep step : next) updateStep(pending, step.id(), step.withResult(""));
+        }
+        if (pending.stream().anyMatch(step -> step.status() != StepStatus.COMPLETED)) {
+            throw new java.io.IOException("只读计划有依赖环或未知依赖");
+        }
     }
 
     private String buildReviewTask(ExecutionStep step) {
@@ -712,12 +948,14 @@ public class AgentOrchestrator {
      * 注意：Worker/Reviewer 的完整输出在执行阶段已经通过流式渲染打印给用户，
      * 此处只返回"步骤状态 + 简短预览"作为总结，避免同一段内容被打印 2-3 次。
      */
-    private String buildFinalResult(List<ExecutionStep> steps) {
+    private String buildFinalResult(List<ExecutionStep> steps, String finalReviewFailure) {
         StringBuilder result = new StringBuilder();
         boolean allCompleted = steps.stream().allMatch(step -> step.status() == StepStatus.COMPLETED);
         boolean hasFailedSteps = steps.stream().anyMatch(step -> step.status() == StepStatus.FAILED);
 
-        if (allCompleted) {
+        if (finalReviewFailure != null) {
+            result.append("⚠️ ").append(finalReviewFailure).append("。\n\n");
+        } else if (allCompleted) {
             result.append("✅ 多 Agent 协作任务完成！\n\n");
         } else if (hasFailedSteps) {
             result.append("⚠️ 多 Agent 协作任务未完全完成，存在失败步骤。\n\n");

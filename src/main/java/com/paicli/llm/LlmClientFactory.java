@@ -1,16 +1,26 @@
 package com.paicli.llm;
 
 import com.paicli.config.PaiCliConfig;
+import java.util.Locale;
 
 public class LlmClientFactory {
 
     private LlmClientFactory() {}
 
     public static LlmClient create(String provider, PaiCliConfig config) {
+        return create(provider, config, null);
+    }
+
+    public static LlmClient createExplicitModel(String provider, String model, PaiCliConfig config) {
+        if (model == null || model.isBlank()) return null;
+        return create(provider, config, model);
+    }
+
+    private static LlmClient create(String provider, PaiCliConfig config, String explicitModel) {
         if (provider == null) return null;
 
         String normalized = normalizeProvider(provider);
-        String configuredProvider = provider.trim().toLowerCase();
+        String configuredProvider = provider.trim().toLowerCase(Locale.ROOT);
         String apiKey = config.getApiKey(normalized);
         if ((apiKey == null || apiKey.isBlank()) && !configuredProvider.equals(normalized)) {
             apiKey = config.getApiKey(configuredProvider);
@@ -19,7 +29,7 @@ public class LlmClientFactory {
             return null;
         }
 
-        String model = firstConfigured(config.getModel(normalized),
+        String model = explicitModel != null ? explicitModel : firstConfigured(config.getModel(normalized),
                 configuredProvider.equals(normalized) ? null : config.getModel(configuredProvider));
         String baseUrl = firstConfigured(config.getBaseUrl(normalized),
                 configuredProvider.equals(normalized) ? null : config.getBaseUrl(configuredProvider));
@@ -54,8 +64,8 @@ public class LlmClientFactory {
         return null;
     }
 
-    private static String normalizeProvider(String provider) {
-        String normalized = provider.trim().toLowerCase();
+    public static String normalizeProvider(String provider) {
+        String normalized = provider.trim().toLowerCase(Locale.ROOT);
         return switch (normalized) {
             case "stepfun", "step-fun" -> "step";
             case "moonshot", "moonshotai", "moonshot-ai" -> "kimi";

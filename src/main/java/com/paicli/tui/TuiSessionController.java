@@ -271,7 +271,7 @@ public final class TuiSessionController implements AutoCloseable {
                             llmClient,
                             reactAgent.getToolRegistry(),
                             reactAgent.getMemoryManager()
-                    ).run(input);
+                    ).withConfiguredModelRouting(config).run(input);
                 }));
         } catch (Exception e) {
             output = "执行失败: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());

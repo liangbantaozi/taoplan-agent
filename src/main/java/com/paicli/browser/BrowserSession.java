@@ -2,6 +2,7 @@ package com.paicli.browser;
 
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -13,6 +14,7 @@ public class BrowserSession {
     private BrowserMode mode = BrowserMode.ISOLATED;
     private String browserUrl;
     private String lastNavigatedUrl;
+    private List<String> configuredLaunchArgs;
     private final Set<String> agentOpenedTabs = new LinkedHashSet<>();
 
     public synchronized BrowserMode mode() {
@@ -25,6 +27,13 @@ public class BrowserSession {
 
     public synchronized String lastNavigatedUrl() {
         return lastNavigatedUrl;
+    }
+
+    public synchronized List<String> configuredLaunchArgs(List<String> currentArgs) {
+        if (configuredLaunchArgs == null) {
+            configuredLaunchArgs = List.copyOf(currentArgs);
+        }
+        return configuredLaunchArgs;
     }
 
     public synchronized void switchToIsolated() {

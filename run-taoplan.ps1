@@ -30,7 +30,8 @@ function Get-JavaMajorVersion {
 }
 
 $projectRoot = $PSScriptRoot
-$jarFile = Join-Path $projectRoot 'target\tao-plan-agent-1.0-SNAPSHOT.jar'
+[xml]$pom = Get-Content -LiteralPath (Join-Path $projectRoot 'pom.xml') -Raw -Encoding UTF8
+$jarFile = Join-Path $projectRoot "target\$($pom.project.artifactId)-$($pom.project.version).jar"
 $runtimeHome = Join-Path $projectRoot '.home'
 $runtimeTemp = Join-Path $projectRoot 'tmp\runtime'
 
@@ -53,11 +54,12 @@ if ($null -ne $pathJava) {
     }
 }
 
-$localFallbackHome = 'D:\Java\jdk-17.0.20.1+1'
-$javaCandidates += [pscustomobject]@{
-    Source = 'local compatibility fallback'
-    Home = $localFallbackHome
-    Executable = Join-Path $localFallbackHome 'bin\java.exe'
+if (-not [string]::IsNullOrWhiteSpace($env:TAOPLAN_JDK_HOME)) {
+    $javaCandidates += [pscustomobject]@{
+        Source = 'TAOPLAN_JDK_HOME'
+        Home = $env:TAOPLAN_JDK_HOME
+        Executable = Join-Path $env:TAOPLAN_JDK_HOME 'bin\java.exe'
+    }
 }
 
 $selectedJava = $null
