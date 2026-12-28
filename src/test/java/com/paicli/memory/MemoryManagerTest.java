@@ -20,25 +20,18 @@ class MemoryManagerTest {
     Path tempDir;
 
     @Test
-    void shouldCompressBeforeShortTermMemoryEvictsOldEntries() {
-        StubGLMClient llmClient = new StubGLMClient(List.of(
-                new LlmClient.ChatResponse("assistant", "压缩摘要", null, 100, 20)
+    void ordinaryWritesSlideTheWindowWithoutCallingTheModel() {
+        StubGLMClient client = new StubGLMClient(List.of(
+                new LlmClient.ChatResponse("assistant", "summary", null, 100, 20)
         ));
-        MemoryManager memoryManager = new MemoryManager(
-                llmClient,
-                40,
-                128000,
-                new LongTermMemory(tempDir.toFile())
-        );
-        String longMessage = "a".repeat(36);
+        MemoryManager manager = new MemoryManager(client, 40, 128000, new LongTermMemory(tempDir.toFile()));
+        for (int i = 0; i < 6; i++) {
+            manager.addUserMessage(String.valueOf(i).repeat(36));
+        }
 
-        memoryManager.addUserMessage(longMessage);
-        memoryManager.addAssistantMessage(longMessage);
-        memoryManager.addUserMessage(longMessage);
-        memoryManager.addAssistantMessage(longMessage);
-
-        assertTrue(memoryManager.getShortTermMemory().getAll().stream()
-                .anyMatch(entry -> entry.getType() == MemoryEntry.MemoryType.SUMMARY));
+        assertEquals(1, client.responses.size());
+        assertEquals(List.of("2".repeat(36), "3".repeat(36), "4".repeat(36), "5".repeat(36)),
+                manager.getShortTermMemory().getAll().stream().map(MemoryEntry::getContent).toList());
     }
 
     @Test

@@ -6,7 +6,8 @@ public enum PromptMode {
     PLANNER("modes/planner.md"),
     TEAM_PLANNER("modes/team-planner.md"),
     TEAM_WORKER("modes/team-worker.md"),
-    TEAM_REVIEWER("modes/team-reviewer.md");
+    TEAM_REVIEWER("modes/team-reviewer.md"),
+    PR_REVIEW("modes/pr-review.md");
 
     private final String resourcePath;
 

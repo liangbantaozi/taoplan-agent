@@ -162,11 +162,7 @@ public class Agent {
                 finishTrace(false, "用户取消");
                 return "⏹️ 已取消当前任务。";
             }
-            // 调 LLM 前评估 conversationHistory 是否接近 window 上限；超阈值就把早期消息压缩成摘要。
-            // 这是与第 3 期 Memory 短期记忆压缩并行的另一道压缩——后者只压 shortTermMemory，
-            // 真正决定下一轮 LLM input token 的是这里。
             injectPendingLspDiagnostics();
-            maybeCompactHistory();
             AgentBudget.ExitReason exitReason = budget.check();
             if (exitReason != AgentBudget.ExitReason.WITHIN_BUDGET) {
                 String description = budget.describeExit(exitReason);
@@ -185,7 +181,10 @@ public class Agent {
                 List<LlmClient.Tool> toolDefinitions = llmClient.supportsTools()
                         ? toolRegistry.getToolDefinitions()
                         : null;
-                logRequestContext("react iteration=" + iteration, toolDefinitions);
+                // 仅在预算允许发起下一轮请求时，按实际消息与可见工具评估窗口。
+                int toolTokens = com.paicli.memory.TokenBudget.estimateToolTokens(toolDefinitions);
+                maybeCompactHistory(toolTokens);
+                logRequestContext("react iteration=" + iteration, toolDefinitions, toolTokens);
                 streamRenderer.beginThinking();
                 // 调用 LLM
                 LlmClient.ChatResponse response = llmClient.chat(
@@ -336,11 +335,11 @@ public class Agent {
                 .build());
     }
 
-    private void maybeCompactHistory() {
+    private void maybeCompactHistory(int toolTokens) {
         if (historyCompactor == null) return;
         int trigger = memoryManager.getContextProfile().compressionTriggerTokens();
         try {
-            boolean compacted = historyCompactor.compactIfNeeded(conversationHistory, trigger);
+            boolean compacted = historyCompactor.compactIfNeeded(conversationHistory, trigger, toolTokens);
             if (compacted) {
                 renderer().stream().println("📦 上下文接近窗口上限，已把早期对话压缩为摘要后继续。");
             }
@@ -521,12 +520,8 @@ public class Agent {
     }
 
     private int estimateToolsSchemaTokens() {
-        try {
-            return com.paicli.memory.MemoryEntry.estimateTokens(
-                    new ObjectMapper().writeValueAsString(toolRegistry.getToolDefinitions()));
-        } catch (Exception e) {
-            return 0;
-        }
+        return llmClient.supportsTools()
+                ? com.paicli.memory.TokenBudget.estimateToolTokens(toolRegistry.getToolDefinitions()) : 0;
     }
 
     private long estimateCurrentContextTokens() {
@@ -534,7 +529,7 @@ public class Agent {
         return Math.max(0L, messageTokens + estimateToolsSchemaTokens());
     }
 
-    private void logRequestContext(String scope, List<LlmClient.Tool> tools) {
+    private void logRequestContext(String scope, List<LlmClient.Tool> tools, int toolsSchemaTokens) {
         if (!log.isInfoEnabled()) {
             return;
         }
@@ -560,16 +555,7 @@ public class Agent {
                 }
             }
         }
-        int toolsSchemaTokens = 0;
         int toolCount = tools == null ? 0 : tools.size();
-        if (tools != null && !tools.isEmpty()) {
-            try {
-                toolsSchemaTokens = com.paicli.memory.MemoryEntry.estimateTokens(
-                        new ObjectMapper().writeValueAsString(tools));
-            } catch (Exception e) {
-                log.debug("Failed to estimate tools schema tokens", e);
-            }
-        }
         int estimatedTotal = systemTokens + userTokens + assistantTokens + toolMessageTokens + toolsSchemaTokens;
         log.info("LLM request context [{}]: messages={}, images={}, systemTokens={}, userTokens={}, assistantTokens={}, toolMessageTokens={}, tools={}, toolsSchemaTokens={}, estimatedTotal={}",
                 scope, messages, imageParts, systemTokens, userTokens, assistantTokens, toolMessageTokens,

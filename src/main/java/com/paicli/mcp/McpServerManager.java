@@ -3,6 +3,8 @@ package com.paicli.mcp;
 import com.paicli.mcp.config.McpConfigLoader;
 import com.paicli.mcp.config.McpServerConfig;
 import com.paicli.mcp.notifications.NotificationRouter;
+import com.paicli.mcp.oauth.McpOAuthSession;
+import com.paicli.mcp.sampling.McpSampling;
 import com.paicli.mcp.protocol.McpToolDescriptor;
 import com.paicli.mcp.resources.McpResourceCache;
 import com.paicli.mcp.resources.McpResourceContent;
@@ -43,6 +45,49 @@ public class McpServerManager implements AutoCloseable {
     private final Map<String, McpServer> servers = new ConcurrentHashMap<>();
     private final McpResourceCache resourceCache = new McpResourceCache();
 
+    private static final int MAX_RECOVERY_ATTEMPTS = 3;
+    private final java.util.concurrent.ScheduledExecutorService maintenance = Executors.newScheduledThreadPool(4, r -> {
+        Thread thread = new Thread(r, "paicli-mcp-maintenance");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private volatile boolean closed;
+    private volatile McpSampling sampling;
+
+    /** Sampling is negotiated at initialize. Existing opted-in connections must change generation. */
+    public void setSampling(McpSampling next) {
+        switchSampling(next, null);
+    }
+
+    public void clearSampling(McpSampling installed) {
+        switchSampling(null, java.util.Objects.requireNonNull(installed));
+    }
+
+    private void switchSampling(McpSampling next, McpSampling expected) {
+        Map<McpServer, Long> reconnect = new LinkedHashMap<>();
+        synchronized (this) {
+            if (closed || sampling == next || (expected != null && sampling != expected)) return;
+            sampling = next;
+            for (McpServer server : servers.values()) {
+                synchronized (server) {
+                    if (!server.config().isStdio() || !server.config().isSampling() || server.config().isDisabled()
+                            || (server.status() != McpServerStatus.READY && server.status() != McpServerStatus.STARTING)) {
+                        continue;
+                    }
+                    resetConnection(server);
+                    server.status(McpServerStatus.STARTING);
+                    reconnect.put(server, server.generation);
+                }
+            }
+            if (Thread.currentThread().isInterrupted()) {
+                reconnect.forEach((server, generation) -> maintenance.execute(() -> start(server, generation)));
+                return;
+            }
+        }
+        // A slow handshake must remain cancellable by disable, a later switch or close.
+        reconnect.forEach(this::start);
+    }
+
     public McpServerManager(ToolRegistry toolRegistry, Path projectDir) {
         this(toolRegistry, projectDir, new McpConfigLoader(projectDir));
     }
@@ -53,9 +98,15 @@ public class McpServerManager implements AutoCloseable {
         this.configLoader = configLoader;
     }
 
-    public void loadConfiguredServers() throws IOException {
+    public synchronized void loadConfiguredServers() throws IOException {
         Map<String, McpServerConfig> configs = configLoader.load();
-        servers.clear();
+        if (closed) throw new IOException("MCP manager closed");
+        for (McpServer server : servers.values()) {
+            synchronized (server) {
+                servers.remove(server.name(), server);
+                stop(server);
+            }
+        }
         configs.forEach((name, config) -> servers.put(name, new McpServer(name, config)));
     }
 
@@ -175,26 +226,33 @@ public class McpServerManager implements AutoCloseable {
         return thread;
     }
 
-    public synchronized String restart(String name) {
+    public String restart(String name) {
         McpServer server = servers.get(name);
         if (server == null) {
             return "未找到 MCP server: " + name;
         }
-        unregisterTools(server);
-        server.close();
-        server.config().setDisabled(false);
-        start(server);
+        long generation;
+        synchronized (server) {
+            if (closed || servers.get(name) != server) return "MCP server 已停用: " + name;
+            resetConnection(server);
+            server.recoveryAttempts = 0;
+            server.config().setDisabled(false);
+            generation = server.generation;
+        }
+        start(server, generation);
         return server.status() == McpServerStatus.READY
                 ? "✅ MCP server 已重启: " + name
                 : "❌ MCP server 重启失败: " + name + " - " + server.errorMessage();
     }
 
-    public synchronized String restartWithArgs(String name, List<String> args) {
+    public String restartWithArgs(String name, List<String> args) {
         McpServer server = servers.get(name);
         if (server == null) {
             return "未找到 MCP server: " + name;
         }
-        server.config().setArgs(args);
+        synchronized (server) {
+            server.config().setArgs(args);
+        }
         return restart(name);
     }
 
@@ -207,24 +265,58 @@ public class McpServerManager implements AutoCloseable {
         if (server == null) {
             return "未找到 MCP server: " + name;
         }
-        unregisterTools(server);
-        server.close();
-        server.config().setDisabled(true);
-        server.status(McpServerStatus.DISABLED);
-        server.errorMessage(null);
+        synchronized (server) {
+            server.config().setDisabled(true);
+            stop(server);
+        }
         return "⏸️ MCP server 已禁用: " + name;
     }
 
-    public synchronized String enable(String name) {
+    public String enable(String name) {
         McpServer server = servers.get(name);
         if (server == null) {
             return "未找到 MCP server: " + name;
         }
-        server.config().setDisabled(false);
-        start(server);
+        restart(name);
         return server.status() == McpServerStatus.READY
                 ? "▶️ MCP server 已启用: " + name
                 : "❌ MCP server 启用失败: " + name + " - " + server.errorMessage();
+    }
+
+    public String login(String name, java.util.function.Consumer<java.net.URI> showUrl) {
+        McpServer server = servers.get(name);
+        if (server == null) return "未找到 MCP server: " + name;
+        McpOAuthSession session;
+        long generation;
+        synchronized (server) {
+            if (closed || servers.get(name) != server || server.config().isDisabled()) return "MCP server 已停用: " + name;
+            if (!server.config().isHttp() || server.config().getOauth() == null) return "未配置 HTTP OAuth: " + name;
+            try {
+                configLoader.prepare(server.config());
+                session = new McpOAuthSession(server.config().getUrl(), server.config().getOauth());
+            } catch (Exception e) {
+                return "OAuth 配置无效: " + name;
+            }
+            resetConnection(server);
+            clearAuthorization(server);
+            server.oauth = session;
+            generation = server.generation;
+            server.status(McpServerStatus.STARTING);
+        }
+        try {
+            session.authorize(showUrl);
+        } catch (Exception e) {
+            synchronized (server) {
+                if (server.generation == generation) {
+                    clearAuthorization(server);
+                    server.status(McpServerStatus.ERROR);
+                    server.errorMessage("OAuth 授权未完成");
+                }
+            }
+            return "OAuth 授权未完成: " + name;
+        }
+        start(server, generation);
+        return server.status() == McpServerStatus.READY ? "OAuth 已连接: " + name : "OAuth 连接未就绪: " + name;
     }
 
     public String logs(String name) {
@@ -255,6 +347,7 @@ public class McpServerManager implements AutoCloseable {
             String status = switch (server.status()) {
                 case READY -> "● ready";
                 case STARTING -> "… starting";
+                case RECOVERING -> "… retry " + server.recoveryAttempts + "/" + MAX_RECOVERY_ATTEMPTS;
                 case DISABLED -> "○ disabled";
                 case ERROR -> "✗ error";
             };
@@ -285,6 +378,9 @@ public class McpServerManager implements AutoCloseable {
                         server.name(), server.transportName(), server.tools().size()));
             } else if (server.status() == McpServerStatus.DISABLED) {
                 sb.append(String.format("   ○ %-14s %-6s disabled%n", server.name(), server.transportName()));
+            } else if (server.status() == McpServerStatus.RECOVERING) {
+                sb.append(String.format("   … %-14s %-6s recovering (%d/%d)%n", server.name(),
+                        server.transportName(), server.recoveryAttempts, MAX_RECOVERY_ATTEMPTS));
             } else if (server.status() == McpServerStatus.STARTING) {
                 sb.append(String.format("   … %-14s %-6s starting%n", server.name(), server.transportName()));
             } else {
@@ -334,11 +430,12 @@ public class McpServerManager implements AutoCloseable {
         if (server == null) {
             return "未找到 MCP server: " + serverName;
         }
-        if (server.client() == null || server.status() != McpServerStatus.READY) {
+        McpClient client = server.client();
+        if (client == null || server.status() != McpServerStatus.READY) {
             return "MCP server 未就绪: " + serverName + " (" + server.status() + ")";
         }
         try {
-            List<McpResourceDescriptor> resources = refreshResources(server);
+            List<McpResourceDescriptor> resources = refreshResources(server, client);
             return McpClient.formatResources(resources);
         } catch (Exception e) {
             return "读取 MCP resources 失败: " + e.getMessage();
@@ -350,11 +447,12 @@ public class McpServerManager implements AutoCloseable {
         if (server == null) {
             return "未找到 MCP server: " + serverName;
         }
-        if (server.client() == null || server.status() != McpServerStatus.READY) {
+        McpClient client = server.client();
+        if (client == null || server.status() != McpServerStatus.READY) {
             return "MCP server 未就绪: " + serverName + " (" + server.status() + ")";
         }
         try {
-            List<String> prompts = server.client().listPrompts();
+            List<String> prompts = client.listPrompts();
             if (prompts.isEmpty()) {
                 return "📭 该 MCP server 暂无 prompts: " + serverName;
             }
@@ -373,7 +471,8 @@ public class McpServerManager implements AutoCloseable {
         if (server == null) {
             throw new IOException("未找到 MCP server: " + serverName);
         }
-        if (server.client() == null || server.status() != McpServerStatus.READY) {
+        McpClient client = server.client();
+        if (client == null || server.status() != McpServerStatus.READY) {
             throw new IOException("MCP server 未就绪: " + serverName + " (" + server.status() + ")");
         }
         long start = System.nanoTime();
@@ -381,10 +480,13 @@ public class McpServerManager implements AutoCloseable {
         String args = "{\"uri\":\"" + uri.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
         try {
             if (resourceCache.isServerStale(serverName)) {
-                refreshResources(server);
+                refreshResources(server, client);
             }
-            List<McpResourceContent> contents = server.client().readResource(uri);
-            resourceCache.markResourceFresh(serverName, uri);
+            List<McpResourceContent> contents = client.readResource(uri);
+            synchronized (server) {
+                if (server.client() != client) throw new IOException("MCP session changed");
+                resourceCache.markResourceFresh(serverName, uri);
+            }
             toolRegistry.getAuditLog().record(AuditLog.AuditEntry.allowByMention(
                     toolName, args, elapsedMillis(start)));
             return ResourceReadResult.from(contents);
@@ -399,44 +501,122 @@ public class McpServerManager implements AutoCloseable {
     }
 
     private void start(McpServer server) {
-        unregisterTools(server);
-        server.close();
-        if (server.config().isDisabled()) {
-            server.status(McpServerStatus.DISABLED);
-            return;
+        long generation;
+        synchronized (server) {
+            generation = server.generation;
+            if (server.client() != null || server.recoveryTask != null) return;
         }
-        server.status(McpServerStatus.STARTING);
-        server.errorMessage(null);
+        start(server, generation);
+    }
+
+    private void start(McpServer server, long generation) {
+        McpClient client;
+        McpTransport transport;
         try {
-            // 在单 server 启动路径里展开 ${VAR} 与校验 transport，
-            // 单个失败仅标 ERROR，不会阻塞其他 server。
-            configLoader.prepare(server.config());
-            McpTransport transport = createTransport(server.config());
-            McpClient client = new McpClient(server.name(), transport);
+            synchronized (server) {
+                if (closed || servers.get(server.name()) != server || server.generation != generation
+                        || server.config().isDisabled() || server.client() != null) return;
+                server.status(McpServerStatus.STARTING);
+                server.errorMessage(null);
+                configLoader.prepare(server.config());
+                transport = createTransport(server);
+                McpSampling handler = server.config().isStdio() && server.config().isSampling() ? sampling : null;
+                client = new McpClient(server.name(), transport, handler);
+                server.client(client); // disable/close can cancel an in-flight handshake.
+            }
             client.initialize();
-            registerNotificationHandlers(server, client);
-            List<McpToolDescriptor> tools = buildToolList(server, client);
-            replaceTools(server, client, tools);
-            server.client(client);
-            server.tools(tools);
-            server.markStarted();
-            server.status(McpServerStatus.READY);
+            // Notifications received during discovery wait on this session, never on its reader thread.
+            synchronized (client) {
+                synchronized (server) {
+                    if (closed || server.client() != client) return;
+                    registerNotificationHandlers(server, client);
+                }
+                Discovery discovery = discover(server, client);
+                synchronized (server) {
+                    if (closed || server.client() != client) return;
+                    publish(server, client, discovery);
+                    server.markStarted();
+                    server.status(McpServerStatus.READY);
+                    transport.onDisconnect(() -> disconnected(server, generation));
+                }
+            }
         } catch (Exception e) {
-            server.close();
-            server.errorMessage(e.getMessage());
-            server.status(McpServerStatus.ERROR);
+            synchronized (server) {
+                if (server.generation == generation) {
+                    failed(server, e.getMessage(), e instanceof IOException);
+                }
+            }
         }
     }
 
-    private List<McpToolDescriptor> buildToolList(McpServer server, McpClient client) throws IOException {
+    private void disconnected(McpServer server, long generation) {
+        synchronized (server) {
+            if (!closed && server.generation == generation) failed(server, "MCP stdio 连接中断", true);
+        }
+    }
+
+    /** Only establish a fresh session; callers keep their original client's outcome. */
+    private void failed(McpServer server, String reason, boolean retryable) {
+        resetConnection(server);
+        server.errorMessage(reason);
+        server.status(McpServerStatus.ERROR);
+        if (closed || !retryable || server.config().isDisabled() || !server.config().isStdio()
+                || !server.config().isAutoRestart() || server.recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) return;
+        int attempt = ++server.recoveryAttempts;
+        long generation = server.generation;
+        server.status(McpServerStatus.RECOVERING);
+        server.recoveryTask = maintenance.schedule(() -> start(server, generation),
+                1L << (attempt - 1), TimeUnit.SECONDS);
+    }
+
+    private void resetConnection(McpServer server) {
+        server.generation++;
+        if (server.recoveryTask != null) {
+            server.recoveryTask.cancel(false);
+            server.recoveryTask = null;
+        }
+        if (server.notifications != null) {
+            server.notifications.close();
+            server.notifications = null;
+        }
+        unregisterTools(server);
+        resourceCache.removeServer(server.name());
+        server.close();
+    }
+
+    private static void clearAuthorization(McpServer server) {
+        if (server.oauth != null) {
+            server.oauth.close();
+            server.oauth = null;
+        }
+    }
+
+    private void stop(McpServer server) {
+        synchronized (server) {
+            resetConnection(server);
+            clearAuthorization(server);
+            server.status(McpServerStatus.DISABLED);
+            server.errorMessage(null);
+        }
+    }
+
+    private record Discovery(List<McpToolDescriptor> tools, List<McpResourceDescriptor> resources) {}
+
+    private Discovery discover(McpServer server, McpClient client) throws IOException {
         List<McpToolDescriptor> tools = new ArrayList<>(client.listTools());
+        List<McpResourceDescriptor> resources = List.of();
         if (client.supportsResources()) {
-            List<McpResourceDescriptor> resources = client.listResources();
-            resourceCache.put(server.name(), resources);
+            resources = client.listResources();
             tools.addAll(McpResourceTool.descriptors(server.name()));
         }
         validateNoDuplicateTools(server.name(), tools);
-        return tools;
+        return new Discovery(tools, resources);
+    }
+
+    private void publish(McpServer server, McpClient client, Discovery discovery) {
+        replaceTools(server, client, discovery.tools());
+        server.tools(discovery.tools());
+        resourceCache.put(server.name(), discovery.resources());
     }
 
     private void replaceTools(McpServer server, McpClient client, List<McpToolDescriptor> tools) {
@@ -454,31 +634,50 @@ public class McpServerManager implements AutoCloseable {
     private void registerNotificationHandlers(McpServer server, McpClient client) {
         NotificationRouter router = new NotificationRouter();
         router.on("notifications/tools/list_changed", ignored -> {
-            try {
-                List<McpToolDescriptor> tools = buildToolList(server, client);
-                replaceTools(server, client, tools);
-                server.tools(tools);
-            } catch (Exception e) {
-                server.errorMessage("tools/list_changed 处理失败: " + e.getMessage());
+            synchronized (client) {
+                try {
+                    Discovery discovery = discover(server, client);
+                    synchronized (server) {
+                        if (server.client() == client) publish(server, client, discovery);
+                    }
+                } catch (Exception e) {
+                    synchronized (server) {
+                        if (server.client() == client) server.errorMessage("tools/list_changed 处理失败: " + e.getMessage());
+                    }
+                }
             }
         });
-        router.on("notifications/resources/list_changed", ignored -> resourceCache.invalidateServer(server.name()));
+        router.on("notifications/resources/list_changed", ignored -> {
+            synchronized (client) {
+                synchronized (server) {
+                    if (server.client() == client) resourceCache.invalidateServer(server.name());
+                }
+            }
+        });
         router.on("notifications/resources/updated", params -> {
-            String uri = params.path("uri").asText("");
-            if (!uri.isBlank()) {
-                resourceCache.invalidateResource(server.name(), uri);
+            synchronized (client) {
+                synchronized (server) {
+                    String uri = params.path("uri").asText("");
+                    if (!uri.isBlank() && server.client() == client) resourceCache.invalidateResource(server.name(), uri);
+                }
             }
         });
+        server.notifications = router;
         client.onNotification(router);
     }
 
-    private List<McpResourceDescriptor> refreshResources(McpServer server) throws IOException {
-        List<McpResourceDescriptor> resources = server.client().listResources();
-        resources = resources.stream()
-                .sorted(Comparator.comparing(McpResourceDescriptor::uri))
-                .toList();
-        resourceCache.put(server.name(), resources);
-        return resources;
+    private List<McpResourceDescriptor> refreshResources(McpServer server, McpClient client) throws IOException {
+        synchronized (client) {
+            List<McpResourceDescriptor> resources = client.listResources();
+            resources = resources.stream()
+                    .sorted(Comparator.comparing(McpResourceDescriptor::uri))
+                    .toList();
+            synchronized (server) {
+                if (server.client() != client) throw new IOException("MCP session changed");
+                resourceCache.put(server.name(), resources);
+            }
+            return resources;
+        }
     }
 
     /**
@@ -494,8 +693,13 @@ public class McpServerManager implements AutoCloseable {
         }
     }
 
-    private McpTransport createTransport(McpServerConfig config) throws IOException {
+    private McpTransport createTransport(McpServer server) throws IOException {
+        McpServerConfig config = server.config();
         if (config.isHttp()) {
+            if (config.getOauth() != null) {
+                if (server.oauth == null) server.oauth = new McpOAuthSession(config.getUrl(), config.getOauth());
+                return new StreamableHttpTransport(config.getUrl(), config.getHeaders(), server.oauth);
+            }
             return new StreamableHttpTransport(config.getUrl(), config.getHeaders());
         }
         return new StdioTransport(config.getCommand(), config.getArgs(), config.getEnv(), projectDir);
@@ -559,10 +763,9 @@ public class McpServerManager implements AutoCloseable {
     }
 
     @Override
-    public void close() {
-        for (McpServer server : servers.values()) {
-            unregisterTools(server);
-            server.close();
-        }
+    public synchronized void close() {
+        closed = true;
+        servers.values().forEach(this::stop);
+        maintenance.shutdownNow();
     }
 }

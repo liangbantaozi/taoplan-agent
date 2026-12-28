@@ -73,6 +73,11 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 格式兼容 Claude Code：`command` + `args` = stdio，`url` + `headers` = Streamable HTTP。内置变量：`${PROJECT_DIR}`、`${HOME}`；其他 `${VAR}` 从系统环境变量、系统属性、项目 `.env`、用户 `~/.env` 读取。
 检测到 `STEP_API_KEY` 时自动内置 `step_search` 远程 MCP（显式同名配置优先），用于 Step 3.7 Flash 的 `web_search` / `web_fetch` 优先代理。
 
+- `autoRestart: true` 仅适用于 stdio，每个手动启动周期最多重连 3 次，延迟为 1、2、4 秒。断线结束待处理请求并清理该 server 的工具注册和资源缓存。新会话重新发现能力，旧请求不会重放。停用或关闭会取消待执行的重连。
+- Streamable HTTP 的 `oauth: { "clientId": "registered-client", "callbackPort": 8765 }` 使用预注册公共客户端。可选 `scope`。回调为 `http://127.0.0.1:8765/callback`，省略端口或设为 `0` 时动态分配。授权服务器元数据及授权、令牌端点必须同源，元数据返回 404 时使用同源的 `/authorize` 与 `/token`。OAuth 地址须使用 HTTPS 或数字回环 HTTP。配置 OAuth 时不可同时设置静态 `Authorization` 或 `Host`。令牌仅在内存中使用，过期、401 或停用后通过 `/mcp login <name>` 重新授权。
+- `sampling: true` 仅适用于 stdio 和 MCP 2025-03-26。当前只有有桌面图形环境的交互式 Team 使用 DeepSeek 时才会在握手宣告 sampling。进入和退出时，已就绪的 opt-in server 会切换会话重新握手。反向请求需要同一连接内恰有一个待处理的工具调用。两个独立窗口分别确认发送和返回，取消或断线结束等待。仅转交明确批准的文本和可选 system prompt，`includeContext` 必须省略或为 `none`，模型偏好不会替换本次 Team 模型。单次最多 1,024 输出 token。启用后的普通 Team 调用、历史摘要和 sampling 共用调用次数、实际 token 与时长预算。实际用量未知时停止后续调用。
+- 工具 `annotations` 中显式的 `openWorldHint=true`、`destructiveHint=true` 或 `readOnlyHint=false` 可以提升原本为只读的风险级别，原有 HITL 和角色过滤继续生效。
+
 ---
 
 ## Detailed Feature Behavior
@@ -113,9 +118,46 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 ### Multi-Agent
 
 - 三角色：Planner / Worker(默认 2 个) / Reviewer
-- 流程：规划 → 按依赖分配 Worker → Reviewer 审查 → 未通过重试(最多 2 次)
+- 流程为规划、按依赖分配 Worker、检查工具回执、Reviewer 审查。明确只读且禁止修改文件与执行命令的 FILE_READ / ANALYSIS 保留跳审。
+- 审查要求单个 JSON 对象的 `approved` 为布尔值，可有 Markdown 代码围栏。首次或重试时遇到调用错误、空白、畸形、重复字段或尾随内容，立即标记失败，保留最新执行结果并阻断依赖。只有明确拒绝和可复验的命令失败共享最多两次修复机会。
+- `StepVerification` 按步骤检查 Worker 与 Reviewer 的内置命令、写入失败和工具超时。非 HITL 注册表中，符合受限测试命令规则的非零退出码可反馈给 Worker，必须在后续工具批次观察到同一请求退出码 0 才能清除，最多保留 16 个失败请求。HITL 注册表可能修改实参，非零退出直接停止。写入失败、超时和无法确认的命令不自动重试。拒绝或跳过可由审查确认任务已安全处理，不触发重放。
+- 验证器不执行命令。命令退出码与审查结论分开报告，测试用例是否执行及是否通过仍未独立核验。
 - SubAgent IOException 返回 ERROR 类型
+- Worker 交接以接收模型和工具上下文配置的较小窗口估算。预算计入系统提示、项目规则、已有消息、工具定义和输出余量。保留用户原始约束、依赖 ID、状态及验证摘要，其余结果取首尾并显式标记截断。空间不足时优先压缩依赖结果，再从角色已允许的工具中缩小定义集合。核心交接仍装不下则步骤失败。重试从带当前证据和审查反馈的新输入开始。消息历史仍使用已有两级压缩。
+- Planner 按原始任务检索最多 256 个估算 token，Worker 按节点描述检索最多 192 个估算 token。两者仅使用当前项目显式保存的相关事实，并受记忆配置上限约束。Reviewer、评测和检查点关闭这项检索。
 - 所有子代理共享 ToolRegistry 和 MemoryManager
+
+#### Team 模型路由
+
+终端和 TUI 的 Team 默认使用当前会话模型。可在用户已有的 `~/.paicli/config.json` 中加入以下字段，保留原有供应商配置。启动会话后，手选的模型继续负责规划。示例中的模型 ID 由用户替换为对应供应商已开通的固定模型。
+
+```json
+{
+  "teamModels": {
+    "enabled": true,
+    "aliases": {
+      "routine": {"provider": "glm", "model": "<routine-model-id>", "tier": "standard"},
+      "deep-review": {"provider": "glm", "model": "<review-model-id>", "tier": "expert"}
+    }
+  }
+}
+```
+
+- 用户选择别名、供应商、固定模型 ID 和档位。连接与凭据沿用现有供应商配置。以 GLM 为 Planner 时，上例两个别名使用同一供应商。Planner 切到其他供应商后，这两个别名各自需要显式设置 `"allowCrossProvider": true` 才能参与。该设置授权把此 Team 运行中的相应任务、上下文和证据发送到该别名配置的服务。程序在路由中只读配置。
+- Planner 生成每步的难度、风险、验收条件和角色别名。高难度或高风险步骤及整项复核要求 `expert`。Worker 和逐步 Reviewer 必须支持工具调用。无效计划或别名在派发前被拒绝。模型只能选择已配置的别名。
+- 路由模式仅由 Planner 解析用户原文中的 `@image:` 和 `@clipboard`。Worker 与 Reviewer 将交接、结果、反馈中的引用视为普通文本。显式工具调用仍按角色权限处理。最终审查期间取消任务时，本次返回的用量照常计入，整体任务按取消处理。
+- Worker 和 Reviewer 按实际模型的能力及窗口组装请求。有效窗口取模型与 Team 工具上下文上限的较小值。Worker 首次无法装入任务约束、依赖证据和工具定义时，可升级一次到同供应商、至少同档且有效窗口更大的授权别名。调用失败、审批拒绝或用量缺失会按各自的失败规则停止，审查调用失败不会触发 Worker 重写。
+- 工具按请求模型和角色路由，继续经过角色权限、策略和 HITL。路由运行把加载的 Skill 内容保留在发起调用的工具结果中，停用隐式共享 LSP 诊断注入和 MCP sampling。最终 Reviewer 只接收原始要求、验收条件及各步结果和证据，须返回布尔 `approved`。所有步骤和最终复核通过才报告完成。
+- Planner、Worker、Reviewer 与摘要共享运行预算。结果按实际别名显示调用次数、输入、输出、缓存输入及未知用量次数。金额由供应商账单决定。评测构造仍固定显式注入的客户端。只读检查点使用独立的固定模型授权，路由实例不接受检查点操作。
+
+#### Team 只读检查点
+
+Java 调用方显式调用 `AgentOrchestrator.runReadOnlyBatch(task, privateDirectory, key, authorization, allowedFiles, completedBatch)`。首次指定 `completedBatch=0`，后续传前次返回的批次号。每次执行一个完整的依赖批次，批内串行。成功后返回批次号及是否完成。调用方应对同一检查点目录保留单一生命周期。
+
+- 调用方预建项目树以外的专用本地目录，限制目录读写和删除权限，单独保管 AES 密钥。检查点使用 AES-GCM 并绑定目录、版本和批次号。程序对该目录使用独占创建。普通 Team 运行保持无检查点落盘。
+- 调用方用 `authorization` 标识当前授权及模型连接配置，授权或连接配置变化时更新此值。恢复核对原始任务、版本、工作区真实路径、客户端类型、供应商、模型、窗口、授权、全部列入白名单的文件 SHA-256，以及累计调用、工具、实际 token 和运行时长。恢复预算取历史和当前上限中较严格者。
+- 规划及执行仅能使用 `read_file`，双重校验工具名称和路径，并复用 PR 审查读取策略。允许读取的文件需由调用方逐一列出，最多 64 个，每个最多 16 MiB。只接受 `FILE_READ` 与 `ANALYSIS` DAG 节点。此入口略过普通 Team 的 Reviewer、图片解析、Skills、MCP、项目提示和记忆注入。
+- 损坏、文件变化、预算耗尽或授权不符时停止。每次批次执行前创建持久领取标记。发生中途进程崩溃时，该领取记录阻止再次执行尚未保存的批次。该机制依赖调用方维护目录完整性及运行期间的项目稳定性，覆盖完整批次恢复。写任务、Side-Git 回滚和交互命令暂未开放。
 
 ### HITL System
 
@@ -158,7 +200,7 @@ scheme 白名单(http/https) / 主机黑名单(localhost/loopback/link-local/sit
 
 ### Chrome DevTools MCP
 
-- 默认 server：chrome-devtools，`npx -y chrome-devtools-mcp@latest --isolated=true`
+- 默认 server：chrome-devtools，`npx -y chrome-devtools-mcp@0.23.0 --isolated=true`
 - `/browser connect`：切到 --autoConnect 复用登录态 Chrome
 - `/browser connect <port>`：旧式 CDP 端口路径
 - `/browser disconnect`：切回 isolated

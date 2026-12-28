@@ -3,6 +3,7 @@ package com.paicli.mcp.transport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.paicli.mcp.protocol.McpInitializeRequest;
+import com.paicli.mcp.oauth.McpOAuthSession;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -22,20 +23,29 @@ public class StreamableHttpTransport implements McpTransport {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final MediaType JSON = MediaType.parse("application/json");
 
-    private final OkHttpClient client = new OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(60, TimeUnit.SECONDS)
-            .build();
+    private final OkHttpClient client;
+    private final McpOAuthSession oauth;
     private final String url;
     private final Map<String, String> headers;
     private final List<Consumer<JsonNode>> listeners = new CopyOnWriteArrayList<>();
     private volatile String sessionId;
 
     public StreamableHttpTransport(String url, Map<String, String> headers) {
+        this(url, headers, null);
+    }
+
+    public StreamableHttpTransport(String url, Map<String, String> headers, McpOAuthSession oauth) {
         this.url = url;
         this.headers = headers == null ? Map.of() : Map.copyOf(headers);
+        this.oauth = oauth;
+        if (oauth != null && this.headers.keySet().stream().anyMatch(name ->
+                name.equalsIgnoreCase("Authorization") || name.equalsIgnoreCase("Host"))) {
+            throw new IllegalArgumentException("OAuth conflicts with static Authorization or Host headers");
+        }
+        client = new OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS)
+                .callTimeout(60, TimeUnit.SECONDS).followRedirects(oauth == null)
+                .followSslRedirects(oauth == null).build();
     }
 
     @Override
@@ -48,17 +58,23 @@ public class StreamableHttpTransport implements McpTransport {
                 .header("MCP-Protocol-Version", McpInitializeRequest.PROTOCOL_VERSION)
                 .post(body);
         headers.forEach(builder::header);
+        String bearer = oauth == null ? null : oauth.authorizationHeader(url);
+        if (bearer != null) builder.header("Authorization", bearer);
         if (sessionId != null && !sessionId.isBlank()) {
             builder.header("Mcp-Session-Id", sessionId);
         }
 
         try (Response response = client.newCall(builder.build()).execute()) {
+            if (oauth != null && response.code() == 401) {
+                oauth.unauthorized(bearer);
+                throw new IOException("HTTP 401: OAuth login required");
+            }
+            if (!response.isSuccessful()) {
+                throw new IOException("HTTP " + response.code());
+            }
             String newSession = response.header("Mcp-Session-Id");
             if (newSession != null && !newSession.isBlank()) {
                 sessionId = newSession;
-            }
-            if (!response.isSuccessful()) {
-                throw new IOException("HTTP " + response.code() + " " + response.message());
             }
             ResponseBody responseBody = response.body();
             if (responseBody == null) {
@@ -71,9 +87,22 @@ public class StreamableHttpTransport implements McpTransport {
             if (raw == null || raw.isBlank()) {
                 return;
             }
-            List<JsonNode> messages = contentType.contains("text/event-stream")
-                    ? parseSse(raw)
-                    : List.of(MAPPER.readTree(raw));
+            List<JsonNode> messages;
+            try {
+                messages = contentType.contains("text/event-stream")
+                        ? parseSse(raw) : List.of(MAPPER.readTree(raw));
+            } catch (IOException e) {
+                if (oauth == null) throw e;
+                // A parser diagnostic can include part of the credential-bearing response.
+                throw new IOException("Invalid OAuth-authenticated MCP response");
+            }
+            if (bearer != null) {
+                String token = bearer.substring("Bearer ".length());
+                // Check parsed JSON too: a server can echo a token using JSON escapes.
+                for (JsonNode node : messages) {
+                    if (node.toString().contains(token)) throw new IOException("MCP response reflected an OAuth credential");
+                }
+            }
             for (JsonNode node : messages) {
                 for (Consumer<JsonNode> listener : listeners) {
                     listener.accept(node);
@@ -112,8 +141,12 @@ public class StreamableHttpTransport implements McpTransport {
                 .readTimeout(5, TimeUnit.SECONDS)
                 .connectTimeout(2, TimeUnit.SECONDS)
                 .build();
-        try (Response ignored = closeClient.newCall(builder.build()).execute()) {
-            // best effort
+        try {
+            String bearer = oauth == null ? null : oauth.authorizationHeader(url);
+            if (bearer != null) builder.header("Authorization", bearer);
+            try (Response response = closeClient.newCall(builder.build()).execute()) {
+                if (oauth != null && response.code() == 401) oauth.unauthorized(bearer);
+            }
         } catch (IOException ignored) {
         }
     }

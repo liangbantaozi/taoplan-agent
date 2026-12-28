@@ -21,11 +21,13 @@ public record RunTraceSnapshot(
         int taskCount,
         int dependencyCount,
         int parallelBatchCount,
+        List<LlmTraceEvent> llmEvents,
         List<ToolTraceEvent> toolEvents,
         List<PolicyTraceEvent> policyEvents,
         List<String> errors
 ) {
     public RunTraceSnapshot {
+        llmEvents = List.copyOf(llmEvents == null ? List.of() : llmEvents);
         toolEvents = List.copyOf(toolEvents == null ? List.of() : toolEvents);
         policyEvents = List.copyOf(policyEvents == null ? List.of() : policyEvents);
         errors = List.copyOf(errors == null ? List.of() : errors);
@@ -51,6 +53,7 @@ public record RunTraceSnapshot(
                 0,
                 0,
                 0,
+                List.of(),
                 List.of(),
                 List.of(),
                 List.of("暂无运行记录"));

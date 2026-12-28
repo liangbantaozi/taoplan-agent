@@ -16,6 +16,13 @@ public class McpServer {
     private volatile String errorMessage;
     private volatile Instant startedAt;
 
+    // Lifecycle fields are guarded by synchronized (server) in McpServerManager.
+    long generation;
+    volatile int recoveryAttempts;
+    com.paicli.mcp.notifications.NotificationRouter notifications;
+    java.util.concurrent.ScheduledFuture<?> recoveryTask;
+    com.paicli.mcp.oauth.McpOAuthSession oauth;
+
     public McpServer(String name, McpServerConfig config) {
         this.name = name;
         this.config = config;
@@ -80,24 +87,28 @@ public class McpServer {
     }
 
     public Long processId() {
-        return client == null ? null : client.processId();
+        McpClient current = client;
+        return current == null ? null : current.processId();
     }
 
     public String transportName() {
-        if (client != null) {
-            return client.transportName();
+        McpClient current = client;
+        if (current != null) {
+            return current.transportName();
         }
         return config.transportName();
     }
 
     public List<String> logs() {
-        return client == null ? List.of() : client.stderrLines();
+        McpClient current = client;
+        return current == null ? List.of() : current.stderrLines();
     }
 
     public void close() {
-        if (client != null) {
-            client.close();
-            client = null;
+        McpClient previous = client;
+        client = null;
+        if (previous != null) {
+            previous.close();
         }
         tools = List.of();
     }

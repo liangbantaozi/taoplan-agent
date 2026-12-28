@@ -111,6 +111,8 @@ public class PlanExecuteAgent {
     private Supplier<String> externalContextSupplier = () -> "";
     private SkillRegistry skillRegistry;
     private SkillContextBuffer skillContextBuffer;
+    /** When true, the returned plan summary keeps task outputs that were already streamed to {@code out}. */
+    private boolean returnStreamedTaskOutputs;
     private final PromptAssembler promptAssembler = PromptAssembler.createDefault();
 
     public PlanExecuteAgent(LlmClient llmClient) {
@@ -184,11 +186,17 @@ public class PlanExecuteAgent {
         this.skillContextBuffer = skillContextBuffer;
     }
 
-    private void maybeCompactHistory(List<LlmClient.Message> messages, PrintStream out) {
+    public void setReturnStreamedTaskOutputs(boolean returnStreamedTaskOutputs) {
+        this.returnStreamedTaskOutputs = returnStreamedTaskOutputs;
+    }
+
+    private void maybeCompactHistory(List<LlmClient.Message> messages, PrintStream out,
+                                     List<LlmClient.Tool> requestTools) {
         if (historyCompactor == null) return;
         int trigger = memoryManager.getContextProfile().compressionTriggerTokens();
         try {
-            boolean compacted = historyCompactor.compactIfNeeded(messages, trigger);
+            boolean compacted = historyCompactor.compactIfNeeded(messages, trigger,
+                    com.paicli.memory.TokenBudget.estimateToolTokens(requestTools));
             if (compacted && out != null) {
                 out.println("📦 上下文接近窗口上限，已把早期对话压缩为摘要后继续。");
             }
@@ -521,11 +529,12 @@ public class PlanExecuteAgent {
 
             // 调 LLM 前评估 messages 是否接近 window 上限；超阈值压缩早期消息为摘要。
             injectPendingLspDiagnostics(messages, out);
-            maybeCompactHistory(messages, out);
+            List<LlmClient.Tool> requestTools = llmClient.supportsTools() ? toolRegistry.getToolDefinitions() : null;
+            maybeCompactHistory(messages, out, requestTools);
 
             LlmClient.ChatResponse response = llmClient.chat(
                     messages,
-                    llmClient.supportsTools() ? toolRegistry.getToolDefinitions() : null,
+                    requestTools,
                     streamRenderer
             );
             LlmTraceLogger.logReasoning(log,
@@ -944,7 +953,7 @@ public class PlanExecuteAgent {
                 .toList();
 
         for (Task task : leafTasks) {
-            if (Boolean.TRUE.equals(streamedTaskOutputs.get(task.getId()))) {
+            if (!returnStreamedTaskOutputs && Boolean.TRUE.equals(streamedTaskOutputs.get(task.getId()))) {
                 continue;
             }
             if (task.getResult() == null || task.getResult().isBlank()) {
@@ -961,7 +970,7 @@ public class PlanExecuteAgent {
         }
 
         return plan.getAllTasks().stream()
-                .filter(task -> !Boolean.TRUE.equals(streamedTaskOutputs.get(task.getId())))
+                .filter(task -> returnStreamedTaskOutputs || !Boolean.TRUE.equals(streamedTaskOutputs.get(task.getId())))
                 .filter(task -> task.getResult() != null && !task.getResult().isBlank())
                 .reduce((first, second) -> second)
                 .map(Task::getResult)

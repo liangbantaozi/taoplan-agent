@@ -13,6 +13,19 @@ import java.util.List;
  * 3. 超出预算时触发压缩或裁剪
  */
 public class TokenBudget {
+    private static final com.fasterxml.jackson.databind.ObjectMapper TOOL_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /** 与请求日志一致，按实际可见工具的 JSON 估算。 */
+    public static int estimateToolTokens(List<LlmClient.Tool> tools) {
+        if (tools == null || tools.isEmpty()) return 0;
+        try {
+            return MemoryEntry.estimateTokens(TOOL_JSON.writeValueAsString(tools));
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
     private final int contextWindow;    // 模型上下文窗口大小
     private final int reservedForSystem; // 系统提示预留
     private final int reservedForTools;  // 工具定义预留

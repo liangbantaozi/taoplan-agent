@@ -35,6 +35,9 @@ import java.util.Locale;
  */
 public class AuditLog {
 
+    /** Evaluation-process scope only; normal production audit payloads retain their existing behavior. */
+    public static final String EVAL_SAFE_PROPERTY = "paicli.eval.audit.safe";
+
     public static final String APPROVER_HITL = "hitl";
     public static final String APPROVER_POLICY = "policy";
     public static final String APPROVER_NONE = "none";
@@ -65,6 +68,8 @@ public class AuditLog {
 
     public void record(AuditEntry entry) {
         if (entry == null) return;
+        boolean safe = Boolean.getBoolean(EVAL_SAFE_PROPERTY);
+        if (safe) entry = safeEvalEntry(entry);
         try {
             synchronized (writeLock) {
                 Files.createDirectories(auditDir);
@@ -74,9 +79,30 @@ public class AuditLog {
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             }
         } catch (IOException e) {
-            // 审计失败不能影响主流程
+            if (safe) throw new IllegalStateException("eval audit write failed");
+            // 生产默认仍保持审计失败不影响主流程。
             System.err.println("⚠️ 审计日志写入失败: " + e.getMessage());
         }
+    }
+
+    private static AuditEntry safeEvalEntry(AuditEntry entry) {
+        return new AuditEntry(Instant.now().toString(),
+                safeValue(entry.tool(), java.util.Set.of("read_file", "list_dir", "glob_files",
+                        "write_file", "execute_command", "create_project", "search_code",
+                        "grep_code", "web_search", "web_fetch", "revert_turn"), "unrecognized"),
+                "[capture disabled]",
+                safeValue(entry.outcome(), java.util.Set.of("allow", "deny", "error"), "unknown"),
+                entry.reason() == null ? null : "eval audit payload capture disabled",
+                safeValue(entry.approver(), java.util.Set.of("hitl", "policy", "none", "mention"), "unknown"),
+                Math.max(0, entry.durationMs()), null,
+                safeValue(entry.role(), java.util.Set.of("PLANNER", "WORKER", "REVIEWER", "PR_REVIEWER",
+                        "planner", "worker", "reviewer", "pr_reviewer"), "unknown"),
+                safeValue(entry.permissionLevel(), java.util.Set.of("read-only", "write",
+                        "browser-sensitive", "external-side-effect"), "unknown"));
+    }
+
+    private static String safeValue(String value, java.util.Set<String> allowed, String fallback) {
+        return value == null ? null : allowed.contains(value) ? value : fallback;
     }
 
     /**

@@ -2,6 +2,8 @@ package com.paicli.agent;
 
 import com.paicli.llm.LlmClient;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -27,6 +29,42 @@ public final class TeamRunBudget {
     private final AtomicInteger toolCalls = new AtomicInteger();
     private final AtomicLong totalTokens = new AtomicLong();
     private volatile String exhaustedReason;
+    private long priorElapsedMillis;
+    private final Map<ModelIdentity, ModelUsage> modelUsage = new LinkedHashMap<>();
+
+    public record ModelIdentity(String alias, String provider, String model) {}
+    public record ModelUsage(int calls, int meteredResponses, long input, long output, long cachedInput) {}
+
+    public synchronized Map<ModelIdentity, ModelUsage> modelUsage() {
+        return Map.copyOf(modelUsage);
+    }
+
+    record Checkpoint(int llmLimit, long tokenLimit, int toolLimit, long elapsedLimit,
+                      int llmCalls, long tokens, int toolCalls, long elapsedMillis) {}
+
+    synchronized Checkpoint checkpoint() {
+        return new Checkpoint(maxLlmCalls, maxTotalTokens, maxToolCalls, maxElapsedMillis,
+                llmCalls.get(), totalTokens.get(), toolCalls.get(), elapsedMillis());
+    }
+
+    static TeamRunBudget resume(Checkpoint saved) {
+        TeamRunBudget current = fromSystemProperties();
+        TeamRunBudget budget = new TeamRunBudget(Math.min(saved.llmLimit(), current.maxLlmCalls),
+                Math.min(saved.tokenLimit(), current.maxTotalTokens), Math.min(saved.toolLimit(), current.maxToolCalls),
+                Math.min(saved.elapsedLimit(), current.maxElapsedMillis));
+        if (saved.llmCalls() < 0 || saved.tokens() < 0 || saved.toolCalls() < 0 || saved.elapsedMillis() < 0
+                || saved.llmCalls() >= budget.maxLlmCalls || saved.toolCalls() > budget.maxToolCalls
+                || saved.tokens() >= budget.maxTotalTokens || saved.elapsedMillis() >= budget.maxElapsedMillis) {
+            throw new IllegalArgumentException("检查点预算无效或已耗尽");
+        }
+        budget.llmCalls.set(saved.llmCalls());
+        budget.totalTokens.set(saved.tokens());
+        budget.toolCalls.set(saved.toolCalls());
+        budget.priorElapsedMillis = saved.elapsedMillis();
+        budget.requireMeteredResponses();
+        return budget;
+    }
+    private boolean requireUsage;
 
     public TeamRunBudget(int maxLlmCalls, long maxTotalTokens, int maxToolCalls, long maxElapsedMillis) {
         this.maxLlmCalls = requirePositive(maxLlmCalls, "maxLlmCalls");
@@ -44,12 +82,22 @@ public final class TeamRunBudget {
         );
     }
 
-    public boolean tryReserveLlmCall() {
+    public synchronized boolean tryReserveLlmCall() {
         return tryReserve(llmCalls, 1, maxLlmCalls,
                 "Team LLM 调用次数达到上限（%d / %d）".formatted(maxLlmCalls, maxLlmCalls));
     }
 
-    public boolean tryReserveToolCalls(int count) {
+    synchronized boolean tryReserveLlmCall(ModelIdentity model) {
+        if (!tryReserveLlmCall()) return false;
+        if (model != null) {
+            ModelUsage usage = modelUsage.getOrDefault(model, new ModelUsage(0, 0, 0, 0, 0));
+            modelUsage.put(model, new ModelUsage(usage.calls() + 1, usage.meteredResponses(),
+                    usage.input(), usage.output(), usage.cachedInput()));
+        }
+        return true;
+    }
+
+    public synchronized boolean tryReserveToolCalls(int count) {
         if (count <= 0) {
             return checkWithinBudget();
         }
@@ -58,11 +106,40 @@ public final class TeamRunBudget {
     }
 
     /** 记录本次 provider 返回的实际 usage；cached token 已包含在 input token 中，不重复累计。 */
-    public boolean recordLlmResponse(LlmClient.ChatResponse response) {
+    public synchronized boolean recordLlmResponse(LlmClient.ChatResponse response) {
+        if (requireUsage && (response == null || response.inputTokens() <= 0 || response.outputTokens() <= 0)) {
+            stopForUnknownUsage();
+            return false;
+        }
         if (response != null) {
-            totalTokens.addAndGet(Math.max(0, response.inputTokens()) + Math.max(0, response.outputTokens()));
+            totalTokens.addAndGet((long) Math.max(0, response.inputTokens()) + Math.max(0, response.outputTokens()));
         }
         return checkWithinBudget();
+    }
+
+    synchronized boolean recordLlmResponse(ModelIdentity model, LlmClient.ChatResponse response) {
+        if (model != null && response != null && response.inputTokens() > 0 && response.outputTokens() > 0) {
+            ModelUsage usage = modelUsage.get(model);
+            modelUsage.put(model, new ModelUsage(usage.calls(), usage.meteredResponses() + 1,
+                    usage.input() + response.inputTokens(), usage.output() + response.outputTokens(),
+                    usage.cachedInput() + Math.max(0, Math.min(response.inputTokens(), response.cachedInputTokens()))));
+        }
+        return recordLlmResponse(response);
+    }
+    public synchronized void requireMeteredResponses() {
+        requireUsage = true;
+    }
+
+    synchronized boolean requiresMeteredResponses() {
+        return requireUsage;
+    }
+
+    void recordFailedLlmCall() {
+        if (requiresMeteredResponses()) stopForUnknownUsage();
+    }
+
+    public void stopForUnknownUsage() {
+        exhaust("Team 模型用量未知，已停止后续调用");
     }
 
     public boolean checkWithinBudget() {
@@ -112,7 +189,7 @@ public final class TeamRunBudget {
     }
 
     private long elapsedMillis() {
-        return (System.nanoTime() - startedAtNanos) / 1_000_000L;
+        return priorElapsedMillis + (System.nanoTime() - startedAtNanos) / 1_000_000L;
     }
 
     private static int requirePositive(int value, String name) {

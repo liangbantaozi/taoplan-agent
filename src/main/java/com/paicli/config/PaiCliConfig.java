@@ -22,6 +22,15 @@ public class PaiCliConfig {
 
     private String defaultProvider = "glm";
     private Map<String, ProviderConfig> providers = new LinkedHashMap<>();
+    private TeamModels teamModels;
+
+    /** User-owned routing allowlist. Connection settings remain in providers. */
+    public record TeamModels(boolean enabled, Map<String, TeamModel> aliases) {}
+
+    public record TeamModel(String provider, String model, String tier, boolean allowCrossProvider) {}
+
+    public TeamModels getTeamModels() { return teamModels; }
+    public void setTeamModels(TeamModels teamModels) { this.teamModels = teamModels; }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ProviderConfig {
